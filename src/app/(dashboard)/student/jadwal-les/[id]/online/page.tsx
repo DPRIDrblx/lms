@@ -42,6 +42,20 @@ import toast from "react-hot-toast";
 import Draggable from "react-draggable";
 import { SessionRatingModal } from "@/components/online/SessionRatingModal";
 import { NtoLofiPlayer } from "@/components/online/NtoLofiPlayer";
+import { InRoomActivityModal } from "@/components/online/InRoomActivityModal";
+import {
+  CanvaPresentationStage,
+  PresentationState,
+  LaserPoint,
+} from "@/components/online/CanvaPresentationStage";
+import {
+  showTutorAnnouncementSwal,
+  showActivityAlertSwal,
+  showStageStatusSwal,
+  showSessionStatusSwal,
+  showPollAlertSwal,
+  showPresentationAlertSwal,
+} from "@/lib/nto-swal";
 
 type SessionState = "live" | "paused" | "ended";
 type StudentPanelTab = "chat" | "activities" | "qa" | null;
@@ -67,6 +81,19 @@ function StudentOnlineClassStageInner({ params }: { params: Promise<{ id: string
   const [rulesSecondsLeft, setRulesSecondsLeft] = useState<number>(0);
   const [hasTutorVideo, setHasTutorVideo] = useState<boolean>(false);
   const [showRatingModal, setShowRatingModal] = useState(false);
+
+  // Canva Presentation & In-Room Activity Modal State
+  const [presentation, setPresentation] = useState<PresentationState>({
+    active: false,
+    mode: "canva_embed",
+    title: "",
+    page: 1,
+    totalPages: 1,
+    zoom: 1,
+    lockStudentView: true,
+  });
+  const [laserPoint, setLaserPoint] = useState<LaserPoint | null>(null);
+  const [activeActivityPkg, setActiveActivityPkg] = useState<any | null>(null);
 
   // Stage & Control State
   const [isHandRaised, setIsHandRaised] = useState(false);
@@ -96,6 +123,16 @@ function StudentOnlineClassStageInner({ params }: { params: Promise<{ id: string
   const chatEndRef = useRef<HTMLDivElement>(null);
   const activePanelRef = useRef<StudentPanelTab>(activePanel);
   const hasShownEndedRef = useRef(false);
+  const sessionStateRef = useRef<SessionState>(sessionState);
+  const cbtPackagesRef = useRef<any[]>([]);
+
+  useEffect(() => {
+    sessionStateRef.current = sessionState;
+  }, [sessionState]);
+
+  useEffect(() => {
+    cbtPackagesRef.current = cbtPackages;
+  }, [cbtPackages]);
 
   useEffect(() => {
     activePanelRef.current = activePanel;
@@ -148,6 +185,8 @@ function StudentOnlineClassStageInner({ params }: { params: Promise<{ id: string
 
   const triggerEndedState = useCallback(async () => {
     setSessionState("ended");
+    setPresentation((prev) => ({ ...prev, active: false }));
+    setLaserPoint(null);
     setIsOnStage(false);
     setIsHandRaised(false);
     try {
@@ -160,6 +199,26 @@ function StudentOnlineClassStageInner({ params }: { params: Promise<{ id: string
       setShowRatingModal(true);
     }
   }, [localParticipant]);
+
+  const openActivityById = useCallback(
+    async (pkgId: string) => {
+      if (!pkgId) return;
+      const existing = cbtPackagesRef.current.find((p) => p.id === pkgId);
+      if (existing) {
+        setActiveActivityPkg(existing);
+        return;
+      }
+      const { data } = await supabase
+        .from("session_cbt_packages")
+        .select("*")
+        .eq("id", pkgId)
+        .maybeSingle();
+      if (data) {
+        setActiveActivityPkg(data);
+      }
+    },
+    [supabase]
+  );
 
   const fetchActivitiesAndQa = useCallback(async () => {
     if (!resolvedParams.id) return;
@@ -242,48 +301,58 @@ function StudentOnlineClassStageInner({ params }: { params: Promise<{ id: string
         "broadcast",
         { event: "session_state" },
         ({ payload }: { payload: { state: SessionState; rulesEndsAt?: number } }) => {
+          const prevState = sessionStateRef.current;
           if (payload.state === "ended") {
             setRulesEndsAt(0);
             triggerEndedState();
-            toast("Kelas telah diakhiri oleh Tutor.", { icon: "🎓" });
+            showSessionStatusSwal({ state: "ended" });
           } else if (payload.state === "paused") {
             setRulesEndsAt(0);
+            setLaserPoint(null);
             setSessionState("paused");
-            toast("Sesi sedang dijeda sebentar oleh Tutor.", { icon: "⏸️" });
+            if (prevState !== "paused") {
+              showSessionStatusSwal({ state: "paused" });
+            }
           } else {
             setSessionState("live");
             if (typeof payload.rulesEndsAt === "number") {
               setRulesEndsAt(payload.rulesEndsAt);
-              if (payload.rulesEndsAt > Date.now()) {
-                toast("Peraturan kelas ditampilkan selama 40 detik.", { icon: "📋" });
-              } else {
-                toast.success("Sesi kelas dilanjutkan!", { icon: "▶️" });
-              }
-            } else {
-              toast.success("Sesi kelas dilanjutkan!", { icon: "▶️" });
+            }
+            if (prevState === "paused") {
+              showSessionStatusSwal({ state: "resumed" });
             }
           }
+        }
+      )
+      .on(
+        "broadcast",
+        { event: "tutor_announcement" },
+        ({ payload }: { payload: { title: string; message: string; sender?: string } }) => {
+          showTutorAnnouncementSwal(payload);
         }
       )
       .on("broadcast", { event: "poll" }, ({ payload }: { payload: any }) => {
         setActivePoll(payload);
         setSelectedPollOption(null);
         setHasNewActivity(true);
-        toast("Tutor mengirimkan polling baru!", { icon: "📊" });
+        showPollAlertSwal({
+          question: payload.question,
+          onAnswerNow: () => setActivePanel("activities"),
+        });
       })
       .on("broadcast", { event: "activity_alert" }, ({ payload }: { payload: any }) => {
         fetchActivitiesAndQa();
         setHasNewActivity(true);
-        toast(`Aktivitas baru: ${payload.title}`, { icon: "✨" });
+        showActivityAlertSwal({
+          title: payload.title,
+          onOpenNow: () => openActivityById(payload.id),
+        });
       })
       .on("broadcast", { event: "accept_hand_raise" }, ({ payload }: { payload: any }) => {
         if (payload.id === user.id) {
-          toast.success("Tutor memanggil Anda ke panggung! Mic kini dapat diaktifkan.", {
-            icon: "🎙️",
-            duration: 5000,
-          });
           setIsOnStage(true);
           setIsHandRaised(false);
+          showStageStatusSwal({ accepted: true });
         }
       })
       .on("broadcast", { event: "remove_from_stage" }, async ({ payload }: { payload: any }) => {
@@ -294,14 +363,35 @@ function StudentOnlineClassStageInner({ params }: { params: Promise<{ id: string
             // ignore
           }
           setIsOnStage(false);
-          toast("Tutor telah menurunkan Anda dari panggung.");
+          showStageStatusSwal({ accepted: false });
         }
       })
+      .on(
+        "broadcast",
+        { event: "presentation_state" },
+        ({ payload }: { payload: { presentation: PresentationState; notify?: boolean } }) => {
+          if (payload?.presentation) {
+            setPresentation(payload.presentation);
+            if (!payload.presentation.active) {
+              setLaserPoint(null);
+            } else if (payload.notify) {
+              showPresentationAlertSwal({ title: payload.presentation.title });
+            }
+          }
+        }
+      )
+      .on(
+        "broadcast",
+        { event: "presentation_laser" },
+        ({ payload }: { payload: LaserPoint }) => {
+          setLaserPoint(payload);
+        }
+      )
       .on("presence", { event: "sync" }, () => {
         const state = channel.presenceState();
         Object.values(state).forEach((presences: any) => {
           presences.forEach((p: any) => {
-            if (p.role === "tutor" && p.sessionState) {
+            if (p.role === "tutor") {
               if (p.sessionState === "ended") {
                 setRulesEndsAt(0);
                 triggerEndedState();
@@ -313,6 +403,9 @@ function StudentOnlineClassStageInner({ params }: { params: Promise<{ id: string
                 if (typeof p.rulesEndsAt === "number") {
                   setRulesEndsAt(p.rulesEndsAt);
                 }
+              }
+              if (p.presentation) {
+                setPresentation(p.presentation);
               }
             }
           });
@@ -340,6 +433,7 @@ function StudentOnlineClassStageInner({ params }: { params: Promise<{ id: string
     studentName,
     fetchActivitiesAndQa,
     triggerEndedState,
+    openActivityById,
     localParticipant,
   ]);
 
@@ -466,7 +560,7 @@ function StudentOnlineClassStageInner({ params }: { params: Promise<{ id: string
     sessionState === "ended" ||
     sessionState === "paused" ||
     rulesSecondsLeft > 0 ||
-    !hasTutorVideo;
+    (!hasTutorVideo && !presentation.active);
 
   const lofiLabel =
     sessionState === "ended"
@@ -592,6 +686,15 @@ function StudentOnlineClassStageInner({ params }: { params: Promise<{ id: string
                     </span>
                   </span>
                 </div>
+              </>
+            ) : presentation.active ? (
+              <>
+                <CanvaPresentationStage
+                  presentation={presentation}
+                  isTutor={false}
+                  laserPoint={laserPoint}
+                />
+                <TutorCameraPip schedule={schedule} />
               </>
             ) : (
               <TutorStreamRenderer
@@ -809,11 +912,6 @@ function StudentOnlineClassStageInner({ params }: { params: Promise<{ id: string
                         ["cbt", "assignment", "material", "form"].includes(
                           pkg.activity_type
                         ) || !pkg.activity_type;
-                      const url = isCbt
-                        ? `/student/jadwal-les/${resolvedParams.id}/cbt/${pkg.id}`
-                        : pkg.activity_type === "pdf"
-                        ? pkg.file_url
-                        : pkg.link_url;
 
                       return (
                         <div
@@ -837,16 +935,14 @@ function StudentOnlineClassStageInner({ params }: { params: Promise<{ id: string
                           </div>
                           <Button
                             size="sm"
-                            onClick={() => {
-                              if (url) window.open(url, "_blank");
-                            }}
+                            onClick={() => setActiveActivityPkg(pkg)}
                             className="w-full h-9 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs"
                           >
                             {isCbt
                               ? pkg.status === "active"
-                                ? "Kerjakan Sekarang"
+                                ? "Kerjakan di Kelas"
                                 : "Lihat Hasil"
-                              : "Buka Materi"}
+                              : "Buka di Kelas"}
                             <ExternalLink className="w-3.5 h-3.5 ml-1.5" />
                           </Button>
                         </div>
@@ -1114,6 +1210,17 @@ function StudentOnlineClassStageInner({ params }: { params: Promise<{ id: string
         </div>
       )}
 
+      {/* In-Room Activity Modal (keeps teleconference & audio alive) */}
+      {user && activeActivityPkg && (
+        <InRoomActivityModal
+          pkg={activeActivityPkg}
+          scheduleId={resolvedParams.id}
+          studentId={user.id}
+          onClose={() => setActiveActivityPkg(null)}
+          onSubmitted={fetchActivitiesAndQa}
+        />
+      )}
+
       {/* Rating Pop-up when Tutor ends class */}
       {user && (
         <SessionRatingModal
@@ -1127,6 +1234,37 @@ function StudentOnlineClassStageInner({ params }: { params: Promise<{ id: string
         />
       )}
     </div>
+  );
+}
+
+function TutorCameraPip({ schedule }: { schedule: any }) {
+  const pipRef = useRef<HTMLDivElement>(null);
+  const tracks = useTracks([Track.Source.Camera], { onlySubscribed: true });
+
+  const camTrack =
+    tracks.find(
+      (t) =>
+        t.source === Track.Source.Camera &&
+        (!schedule?.tutor_id || t.participant.identity === schedule.tutor_id)
+    ) || tracks.find((t) => t.source === Track.Source.Camera && !t.participant.isLocal);
+
+  if (!camTrack) return null;
+
+  return (
+    <Draggable nodeRef={pipRef} bounds="parent">
+      <div
+        ref={pipRef}
+        className="absolute bottom-4 right-4 w-36 sm:w-48 aspect-video rounded-xl z-20 ring-2 ring-white/30 cursor-move bg-slate-900 overflow-hidden shadow-2xl border border-white/20"
+      >
+        <VideoTrack
+          trackRef={camTrack}
+          className="w-full h-full object-cover scale-x-[-1]"
+        />
+        <div className="absolute bottom-1.5 left-1.5 bg-black/70 backdrop-blur px-2 py-0.5 rounded-md text-white text-[10px] font-bold pointer-events-none">
+          {schedule.tutor?.full_name || "Tutor"}
+        </div>
+      </div>
+    </Draggable>
   );
 }
 

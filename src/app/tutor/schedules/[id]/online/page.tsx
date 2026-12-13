@@ -31,6 +31,8 @@ import {
   Bell,
   ShieldCheck,
   SkipForward,
+  Presentation,
+  Megaphone,
 } from "lucide-react";
 import {
   LiveKitRoom,
@@ -46,6 +48,12 @@ import { cn } from "@/lib/utils";
 import toast from "react-hot-toast";
 import Draggable from "react-draggable";
 import { NtoLofiPlayer } from "@/components/online/NtoLofiPlayer";
+import {
+  CanvaPresentationStage,
+  CanvaShareModal,
+  PresentationState,
+  LaserPoint,
+} from "@/components/online/CanvaPresentationStage";
 
 const RULES_DURATION_MS = 40_000;
 
@@ -92,6 +100,22 @@ function TutorOnlineClassStageInner({ params }: { params: Promise<{ id: string }
   const [onlineUsers, setOnlineUsers] = useState<any[]>([]);
   const [raisedHands, setRaisedHands] = useState<any[]>([]);
   const [onStageStudents, setOnStageStudents] = useState<any[]>([]);
+
+  // Canva / Slide Presentation & Announcement State
+  const [presentation, setPresentation] = useState<PresentationState>({
+    active: false,
+    mode: "canva_embed",
+    title: "",
+    page: 1,
+    totalPages: 1,
+    zoom: 1,
+    lockStudentView: true,
+  });
+  const presentationRef = useRef<PresentationState>(presentation);
+  const [laserPoint, setLaserPoint] = useState<LaserPoint | null>(null);
+  const [showCanvaModal, setShowCanvaModal] = useState(false);
+  const [showNotifyModal, setShowNotifyModal] = useState(false);
+  const [notifyForm, setNotifyForm] = useState({ title: "", message: "" });
 
   const channelRef = useRef<any>(null);
   const stageContainerRef = useRef<HTMLDivElement>(null);
@@ -282,6 +306,7 @@ function TutorOnlineClassStageInner({ params }: { params: Promise<{ id: string }
             role: "tutor",
             sessionState: sessionStateRef.current,
             rulesEndsAt: rulesEndsAtRef.current,
+            presentation: presentationRef.current,
           });
           channel.send({
             type: "broadcast",
@@ -402,6 +427,7 @@ function TutorOnlineClassStageInner({ params }: { params: Promise<{ id: string }
           role: "tutor",
           sessionState: nextState,
           rulesEndsAt: resolvedRulesEndsAt,
+          presentation: presentationRef.current,
         });
       } catch {
         // ignore tracking errors
@@ -415,9 +441,68 @@ function TutorOnlineClassStageInner({ params }: { params: Promise<{ id: string }
       .eq("id", resolvedParams.id);
   };
 
+  const syncPresentation = useCallback(
+    async (next: PresentationState, notifyStudents = false) => {
+      setPresentation(next);
+      presentationRef.current = next;
+
+      channelRef.current?.send({
+        type: "broadcast",
+        event: "presentation_state",
+        payload: { presentation: next, notify: notifyStudents },
+      });
+
+      if (user && channelRef.current) {
+        try {
+          await channelRef.current.track({
+            user_id: user.id,
+            name: tutorDisplayName,
+            role: "tutor",
+            sessionState: sessionStateRef.current,
+            rulesEndsAt: rulesEndsAtRef.current,
+            presentation: next,
+          });
+        } catch {
+          // ignore
+        }
+      }
+    },
+    [user, tutorDisplayName]
+  );
+
+  const handleLaserMove = useCallback((point: LaserPoint) => {
+    setLaserPoint(point);
+    channelRef.current?.send({
+      type: "broadcast",
+      event: "presentation_laser",
+      payload: point,
+    });
+  }, []);
+
+  const handleSendAnnouncement = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!notifyForm.message.trim()) {
+      toast.error("Isi pesan notifikasi tidak boleh kosong!");
+      return;
+    }
+    channelRef.current?.send({
+      type: "broadcast",
+      event: "tutor_announcement",
+      payload: {
+        title: notifyForm.title.trim() || "Notifikasi dari Tutor",
+        message: notifyForm.message.trim(),
+        sender: tutorDisplayName,
+      },
+    });
+    toast.success("Pop-up notifikasi SweetAlert2 dikirim ke semua siswa!");
+    setNotifyForm({ title: "", message: "" });
+    setShowNotifyModal(false);
+  };
+
   const handleTogglePause = async () => {
     if (sessionState === "ended") return;
     if (sessionState === "live") {
+      setLaserPoint(null);
       await stopAllStreams();
       await persistSessionState("paused", 0);
       toast("Sesi dijeda — layar siswa menampilkan status jeda.", { icon: "⏸️" });
@@ -435,6 +520,10 @@ function TutorOnlineClassStageInner({ params }: { params: Promise<{ id: string }
 
   const handleEndClass = async () => {
     setShowEndConfirm(false);
+    setLaserPoint(null);
+    if (presentationRef.current.active) {
+      await syncPresentation({ ...presentationRef.current, active: false }, false);
+    }
     await stopAllStreams();
     await persistSessionState("ended", 0);
     toast.success("Kelas selesai! Pop-up rating otomatis dikirim ke siswa.");
@@ -548,7 +637,7 @@ function TutorOnlineClassStageInner({ params }: { params: Promise<{ id: string }
     sessionState === "ended" ||
     sessionState === "paused" ||
     rulesSecondsLeft > 0 ||
-    (!isScreenSharing && !isCameraOn);
+    (!isScreenSharing && !isCameraOn && !presentation.active);
   const shouldPlayLofi = isShowingNonVideoScreen && !isMicOn;
   const lofiLabel =
     sessionState === "ended"
@@ -704,29 +793,95 @@ function TutorOnlineClassStageInner({ params }: { params: Promise<{ id: string }
           ) : (
             /* PRIORITY 4 / 5 / 6: LIVE STAGE */
             <div className="w-full h-full relative bg-[#0B0D11] rounded-2xl overflow-hidden border border-white/10 flex items-center justify-center">
-              {/* Screen Share (Largest when active) */}
-              {isScreenSharing && screenShareTrack && (
-                <div className="w-full h-full relative bg-black">
-                  <VideoTrack
-                    trackRef={screenShareTrack}
-                    className="w-full h-full object-contain"
-                  />
-                  <div className="absolute top-3 left-3 bg-emerald-600/90 backdrop-blur-md px-3 py-1.5 rounded-lg text-white flex items-center gap-2 shadow-md">
-                    <MonitorUp className="w-4 h-4" />
-                    <span className="text-xs font-bold">Anda Sedang Share Screen</span>
-                  </div>
-                </div>
+              {/* PRIORITY 4: Canva / Synced Slide Presentation */}
+              {presentation.active ? (
+                <CanvaPresentationStage
+                  presentation={presentation}
+                  isTutor={true}
+                  laserPoint={laserPoint}
+                  onUpdatePresentation={(patch) =>
+                    syncPresentation({ ...presentationRef.current, ...patch }, false)
+                  }
+                  onStopPresentation={() => {
+                    setLaserPoint(null);
+                    syncPresentation(
+                      { ...presentationRef.current, active: false },
+                      false
+                    );
+                  }}
+                  onOpenChangeModal={() => setShowCanvaModal(true)}
+                  onLaserMove={handleLaserMove}
+                />
+              ) : (
+                <>
+                  {/* Screen Share (Largest when active) */}
+                  {isScreenSharing && screenShareTrack && (
+                    <div className="w-full h-full relative bg-black">
+                      <VideoTrack
+                        trackRef={screenShareTrack}
+                        className="w-full h-full object-contain"
+                      />
+                      <div className="absolute top-3 left-3 bg-emerald-600/90 backdrop-blur-md px-3 py-1.5 rounded-lg text-white flex items-center gap-2 shadow-md">
+                        <MonitorUp className="w-4 h-4" />
+                        <span className="text-xs font-bold">Anda Sedang Share Screen</span>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Waiting State GIF when neither Presentation, Screen Share, nor Camera is active */}
+                  {!isScreenSharing && !isCameraOn && (
+                    <div className="w-full h-full relative flex items-center justify-center bg-black">
+                      <img
+                        src="/tampilan-nto/tunggu-sebentar.gif"
+                        alt="Menunggu Tutor Menyalakan Kamera atau Share Screen"
+                        className="w-full h-full object-contain"
+                      />
+                      <div className="absolute bottom-4 left-1/2 -translate-x-1/2 bg-[#1B1D22]/90 backdrop-blur-md border border-white/15 px-4 py-2.5 rounded-2xl shadow-2xl flex flex-wrap items-center justify-center gap-3 max-w-[92%]">
+                        <span className="text-xs text-slate-300 font-medium text-center">
+                          Siswa melihat layar tunggu. Nyalakan kamera, share screen, atau presentasi Canva.
+                        </span>
+                        <div className="flex flex-wrap gap-2 justify-center">
+                          <Button
+                            size="sm"
+                            onClick={toggleCamera}
+                            className="bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-xl text-xs h-8"
+                          >
+                            <Video className="w-3.5 h-3.5 mr-1.5" /> Nyalakan Kamera
+                          </Button>
+                          <Button
+                            size="sm"
+                            onClick={toggleScreenShare}
+                            className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl text-xs h-8"
+                          >
+                            <MonitorUp className="w-3.5 h-3.5 mr-1.5" /> Share Screen
+                          </Button>
+                          <Button
+                            size="sm"
+                            onClick={() => setShowCanvaModal(true)}
+                            className="bg-purple-600 hover:bg-purple-700 text-white font-bold rounded-xl text-xs h-8"
+                          >
+                            <Presentation className="w-3.5 h-3.5 mr-1.5" /> Canva / Slide
+                          </Button>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </>
               )}
 
-              {/* Camera: PiP if Screen Sharing, Full Stage if Camera Only */}
+              {/* Camera: PiP if Screen Sharing or Presentation active, Full Stage if Camera Only */}
               {isCameraOn && cameraTrack && (
-                <Draggable nodeRef={pipRef} bounds="parent" disabled={!isScreenSharing}>
+                <Draggable
+                  nodeRef={pipRef}
+                  bounds="parent"
+                  disabled={!isScreenSharing && !presentation.active}
+                >
                   <div
                     ref={pipRef}
                     className={cn(
                       "relative bg-slate-900 overflow-hidden shadow-2xl border border-white/20",
-                      isScreenSharing
-                        ? "absolute bottom-4 right-4 w-40 sm:w-56 aspect-video rounded-xl z-20 ring-2 ring-white/30 cursor-move"
+                      isScreenSharing || presentation.active
+                        ? "absolute bottom-14 right-4 w-40 sm:w-52 aspect-video rounded-xl z-20 ring-2 ring-white/30 cursor-move"
                         : "w-full h-full rounded-2xl"
                     )}
                   >
@@ -734,7 +889,9 @@ function TutorOnlineClassStageInner({ params }: { params: Promise<{ id: string }
                       trackRef={cameraTrack}
                       className={cn(
                         "w-full h-full",
-                        isScreenSharing ? "object-cover scale-x-[-1]" : "object-contain scale-x-[-1]"
+                        isScreenSharing || presentation.active
+                          ? "object-cover scale-x-[-1]"
+                          : "object-contain scale-x-[-1]"
                       )}
                     />
                     <div className="absolute bottom-2 left-2 bg-black/70 backdrop-blur px-2.5 py-1 rounded-lg text-white text-xs font-bold flex items-center gap-1.5 pointer-events-none">
@@ -743,38 +900,6 @@ function TutorOnlineClassStageInner({ params }: { params: Promise<{ id: string }
                     </div>
                   </div>
                 </Draggable>
-              )}
-
-              {/* Waiting State GIF when neither Screen Share nor Camera is active */}
-              {!isScreenSharing && !isCameraOn && (
-                <div className="w-full h-full relative flex items-center justify-center bg-black">
-                  <img
-                    src="/tampilan-nto/tunggu-sebentar.gif"
-                    alt="Menunggu Tutor Menyalakan Kamera atau Share Screen"
-                    className="w-full h-full object-contain"
-                  />
-                  <div className="absolute bottom-4 left-1/2 -translate-x-1/2 bg-[#1B1D22]/90 backdrop-blur-md border border-white/15 px-4 py-2.5 rounded-2xl shadow-2xl flex flex-wrap items-center justify-center gap-3 max-w-[92%]">
-                    <span className="text-xs text-slate-300 font-medium text-center">
-                      Siswa melihat layar tunggu. Nyalakan kamera atau share screen untuk menggantinya.
-                    </span>
-                    <div className="flex gap-2">
-                      <Button
-                        size="sm"
-                        onClick={toggleCamera}
-                        className="bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-xl text-xs h-8"
-                      >
-                        <Video className="w-3.5 h-3.5 mr-1.5" /> Nyalakan Kamera
-                      </Button>
-                      <Button
-                        size="sm"
-                        onClick={toggleScreenShare}
-                        className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl text-xs h-8"
-                      >
-                        <MonitorUp className="w-3.5 h-3.5 mr-1.5" /> Share Screen
-                      </Button>
-                    </div>
-                  </div>
-                </div>
               )}
             </div>
           )}
@@ -1210,6 +1335,40 @@ function TutorOnlineClassStageInner({ params }: { params: Promise<{ id: string }
             </span>
           </button>
 
+          {/* Canva / Slide */}
+          <button
+            onClick={() => setShowCanvaModal(true)}
+            disabled={sessionState !== "live"}
+            className={cn(
+              "flex flex-col items-center justify-center min-w-[72px] sm:min-w-[82px] h-14 px-2 rounded-xl transition-all",
+              sessionState !== "live" && "opacity-40 cursor-not-allowed",
+              presentation.active
+                ? "bg-purple-600 text-white shadow-lg shadow-purple-500/25"
+                : "bg-white/10 hover:bg-white/15 text-purple-300"
+            )}
+          >
+            <Presentation className="w-5 h-5" />
+            <span className="text-[10px] font-bold mt-1 whitespace-nowrap">
+              Canva / Slide
+            </span>
+          </button>
+
+          {/* Kirim Notifikasi Pop-up */}
+          <button
+            onClick={() => setShowNotifyModal(true)}
+            disabled={sessionState === "ended"}
+            className={cn(
+              "flex flex-col items-center justify-center min-w-[66px] sm:min-w-[76px] h-14 px-2 rounded-xl transition-all",
+              sessionState === "ended" && "opacity-40 cursor-not-allowed",
+              "bg-white/10 hover:bg-white/15 text-sky-300"
+            )}
+          >
+            <Megaphone className="w-5 h-5" />
+            <span className="text-[10px] font-bold mt-1 whitespace-nowrap">
+              Notifikasi
+            </span>
+          </button>
+
           <div className="w-px h-8 bg-white/10 mx-0.5 shrink-0" />
 
           {/* Pause / Resume */}
@@ -1356,6 +1515,94 @@ function TutorOnlineClassStageInner({ params }: { params: Promise<{ id: string }
                 Ya, Akhiri Kelas
               </Button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Canva / Slide Share Modal */}
+      <CanvaShareModal
+        isOpen={showCanvaModal}
+        onClose={() => setShowCanvaModal(false)}
+        scheduleId={resolvedParams.id}
+        currentPresentation={presentation}
+        onStartPresentation={(next) => {
+          setLaserPoint(null);
+          syncPresentation(next, true);
+          toast.success("Presentasi ditampilkan di panggung utama semua peserta!");
+        }}
+      />
+
+      {/* Send SweetAlert2 Announcement Modal */}
+      {showNotifyModal && (
+        <div className="fixed inset-0 z-[220] bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-[#1E2028] border border-white/15 rounded-3xl p-6 w-full max-w-md shadow-2xl space-y-4">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2.5">
+                <div className="w-10 h-10 rounded-xl bg-sky-500/20 text-sky-400 flex items-center justify-center">
+                  <Megaphone className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-base font-black text-white">Kirim Pop-up Notifikasi</h3>
+                  <p className="text-[11px] text-slate-400">
+                    Muncul sebagai pop-up SweetAlert2 di layar semua siswa
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowNotifyModal(false)}
+                className="w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center text-slate-300"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSendAnnouncement} className="space-y-3">
+              <div>
+                <label className="text-xs font-bold text-slate-300 block mb-1">
+                  Judul Notifikasi (Opsional)
+                </label>
+                <input
+                  type="text"
+                  value={notifyForm.title}
+                  onChange={(e) =>
+                    setNotifyForm({ ...notifyForm, title: e.target.value })
+                  }
+                  placeholder="Contoh: Instruksi Penting"
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-[#121418] border border-white/15 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-sky-500"
+                />
+              </div>
+              <div>
+                <label className="text-xs font-bold text-slate-300 block mb-1">
+                  Isi Pesan <span className="text-red-400">*</span>
+                </label>
+                <textarea
+                  value={notifyForm.message}
+                  onChange={(e) =>
+                    setNotifyForm({ ...notifyForm, message: e.target.value })
+                  }
+                  placeholder="Tulis pengumuman atau arahan untuk siswa..."
+                  className="w-full p-3 rounded-xl bg-[#121418] border border-white/15 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-sky-500 min-h-[100px]"
+                  required
+                />
+              </div>
+              <div className="flex justify-end gap-2 pt-1">
+                <Button
+                  type="button"
+                  variant="secondary"
+                  onClick={() => setShowNotifyModal(false)}
+                  className="bg-white/10 hover:bg-white/20 text-white border-none rounded-xl font-bold"
+                >
+                  Batal
+                </Button>
+                <Button
+                  type="submit"
+                  className="bg-sky-600 hover:bg-sky-700 text-white rounded-xl font-black"
+                >
+                  Kirim Pop-up Sekarang
+                </Button>
+              </div>
+            </form>
           </div>
         </div>
       )}
