@@ -29,6 +29,8 @@ import {
   Plus,
   ExternalLink,
   Bell,
+  ShieldCheck,
+  SkipForward,
 } from "lucide-react";
 import {
   LiveKitRoom,
@@ -43,6 +45,9 @@ import { CenterLoader } from "@/components/ui/center-loader";
 import { cn } from "@/lib/utils";
 import toast from "react-hot-toast";
 import Draggable from "react-draggable";
+import { NtoLofiPlayer } from "@/components/online/NtoLofiPlayer";
+
+const RULES_DURATION_MS = 40_000;
 
 type SessionState = "live" | "paused" | "ended";
 type PanelTab = "chat" | "qa" | "activities" | "participants" | null;
@@ -64,6 +69,8 @@ function TutorOnlineClassStageInner({ params }: { params: Promise<{ id: string }
   const [schedule, setSchedule] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [sessionState, setSessionState] = useState<SessionState>("live");
+  const [rulesEndsAt, setRulesEndsAt] = useState<number>(0);
+  const [rulesSecondsLeft, setRulesSecondsLeft] = useState<number>(0);
 
   // Drawer & Modal UI State
   const [activePanel, setActivePanel] = useState<PanelTab>(null);
@@ -92,6 +99,7 @@ function TutorOnlineClassStageInner({ params }: { params: Promise<{ id: string }
   const chatEndRef = useRef<HTMLDivElement>(null);
   const activePanelRef = useRef<PanelTab>(activePanel);
   const sessionStateRef = useRef<SessionState>(sessionState);
+  const rulesEndsAtRef = useRef<number>(rulesEndsAt);
 
   useEffect(() => {
     activePanelRef.current = activePanel;
@@ -101,6 +109,26 @@ function TutorOnlineClassStageInner({ params }: { params: Promise<{ id: string }
   useEffect(() => {
     sessionStateRef.current = sessionState;
   }, [sessionState]);
+
+  useEffect(() => {
+    rulesEndsAtRef.current = rulesEndsAt;
+    if (!rulesEndsAt) {
+      setRulesSecondsLeft(0);
+      return;
+    }
+
+    const updateTimer = () => {
+      const remaining = Math.max(0, Math.ceil((rulesEndsAt - Date.now()) / 1000));
+      setRulesSecondsLeft(remaining);
+      if (remaining === 0) {
+        rulesEndsAtRef.current = 0;
+      }
+    };
+
+    updateTimer();
+    const timer = setInterval(updateTimer, 250);
+    return () => clearInterval(timer);
+  }, [rulesEndsAt]);
 
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -167,6 +195,24 @@ function TutorOnlineClassStageInner({ params }: { params: Promise<{ id: string }
             ? "ended"
             : "live";
         setSessionState(initialState);
+        sessionStateRef.current = initialState;
+
+        if (initialState === "live") {
+          const storageKey = `nto_rules_ends_${resolvedParams.id}`;
+          const saved = sessionStorage.getItem(storageKey);
+          let endTs = 0;
+          if (saved === null) {
+            endTs = Date.now() + RULES_DURATION_MS;
+            sessionStorage.setItem(storageKey, String(endTs));
+          } else {
+            const parsed = Number(saved);
+            if (!Number.isNaN(parsed) && parsed > Date.now()) {
+              endTs = parsed;
+            }
+          }
+          rulesEndsAtRef.current = endTs;
+          setRulesEndsAt(endTs);
+        }
       }
       await fetchQaAndActivities();
       setLoading(false);
@@ -235,6 +281,15 @@ function TutorOnlineClassStageInner({ params }: { params: Promise<{ id: string }
             name: tutorDisplayName,
             role: "tutor",
             sessionState: sessionStateRef.current,
+            rulesEndsAt: rulesEndsAtRef.current,
+          });
+          channel.send({
+            type: "broadcast",
+            event: "session_state",
+            payload: {
+              state: sessionStateRef.current,
+              rulesEndsAt: rulesEndsAtRef.current,
+            },
           });
         }
       });
@@ -313,14 +368,30 @@ function TutorOnlineClassStageInner({ params }: { params: Promise<{ id: string }
     broadcastTutorMediaState(false, false);
   };
 
-  const persistSessionState = async (nextState: SessionState) => {
+  const persistSessionState = async (
+    nextState: SessionState,
+    nextRulesEndsAt?: number
+  ) => {
+    const resolvedRulesEndsAt =
+      nextRulesEndsAt !== undefined
+        ? nextRulesEndsAt
+        : nextState === "live"
+        ? rulesEndsAtRef.current
+        : 0;
+
     setSessionState(nextState);
     sessionStateRef.current = nextState;
+    setRulesEndsAt(resolvedRulesEndsAt);
+    rulesEndsAtRef.current = resolvedRulesEndsAt;
+    sessionStorage.setItem(
+      `nto_rules_ends_${resolvedParams.id}`,
+      String(resolvedRulesEndsAt)
+    );
 
     channelRef.current?.send({
       type: "broadcast",
       event: "session_state",
-      payload: { state: nextState },
+      payload: { state: nextState, rulesEndsAt: resolvedRulesEndsAt },
     });
 
     if (user && channelRef.current) {
@@ -330,6 +401,7 @@ function TutorOnlineClassStageInner({ params }: { params: Promise<{ id: string }
           name: tutorDisplayName,
           role: "tutor",
           sessionState: nextState,
+          rulesEndsAt: resolvedRulesEndsAt,
         });
       } catch {
         // ignore tracking errors
@@ -347,18 +419,24 @@ function TutorOnlineClassStageInner({ params }: { params: Promise<{ id: string }
     if (sessionState === "ended") return;
     if (sessionState === "live") {
       await stopAllStreams();
-      await persistSessionState("paused");
+      await persistSessionState("paused", 0);
       toast("Sesi dijeda — layar siswa menampilkan status jeda.", { icon: "⏸️" });
     } else {
-      await persistSessionState("live");
-      toast.success("Sesi dilanjutkan kembali!");
+      const nextRules = Date.now() + RULES_DURATION_MS;
+      await persistSessionState("live", nextRules);
+      toast.success("Sesi dilanjutkan! Menampilkan peraturan kelas selama 40 detik.");
     }
+  };
+
+  const handleSkipRules = async () => {
+    await persistSessionState("live", 0);
+    toast.success("Tampilan peraturan dilewati.");
   };
 
   const handleEndClass = async () => {
     setShowEndConfirm(false);
     await stopAllStreams();
-    await persistSessionState("ended");
+    await persistSessionState("ended", 0);
     toast.success("Kelas selesai! Pop-up rating otomatis dikirim ke siswa.");
   };
 
@@ -466,6 +544,21 @@ function TutorOnlineClassStageInner({ params }: { params: Promise<{ id: string }
   const unansweredQaCount = qaList.filter((q) => !q.is_answered).length;
   const totalNotifications = raisedHands.length;
 
+  const isShowingNonVideoScreen =
+    sessionState === "ended" ||
+    sessionState === "paused" ||
+    rulesSecondsLeft > 0 ||
+    (!isScreenSharing && !isCameraOn);
+  const shouldPlayLofi = isShowingNonVideoScreen && !isMicOn;
+  const lofiLabel =
+    sessionState === "ended"
+      ? "Kelas Selesai"
+      : sessionState === "paused"
+      ? "Kelas Dijeda"
+      : rulesSecondsLeft > 0
+      ? "Peraturan Kelas"
+      : "Tunggu Sebentar";
+
   return (
     <div
       ref={stageContainerRef}
@@ -535,6 +628,8 @@ function TutorOnlineClassStageInner({ params }: { params: Promise<{ id: string }
       <div className="flex-1 min-h-0 flex relative overflow-hidden">
         {/* Center Dominant Stage */}
         <main className="flex-1 min-w-0 relative bg-black flex items-center justify-center p-2 sm:p-4 overflow-hidden">
+          <NtoLofiPlayer shouldPlay={shouldPlayLofi} label={lofiLabel} />
+
           {/* PRIORITY 1: CLASS ENDED GIF */}
           {sessionState === "ended" ? (
             <div className="w-full h-full relative flex items-center justify-center bg-black rounded-2xl overflow-hidden border border-white/10">
@@ -578,8 +673,36 @@ function TutorOnlineClassStageInner({ params }: { params: Promise<{ id: string }
                 </Button>
               </div>
             </div>
+          ) : rulesSecondsLeft > 0 ? (
+            /* PRIORITY 3: PERATURAN 40 DETIK */
+            <div className="w-full h-full relative flex items-center justify-center bg-black rounded-2xl overflow-hidden border border-indigo-500/30">
+              <img
+                src="/tampilan-nto/peraturan.webp"
+                alt="Peraturan Kelas NIA Tutoring Online"
+                className="w-full h-full object-contain"
+              />
+              <div className="absolute bottom-4 left-1/2 -translate-x-1/2 bg-[#1B1D22]/90 backdrop-blur-md border border-indigo-400/30 px-4 py-2.5 rounded-2xl shadow-2xl flex flex-wrap items-center justify-center gap-3 max-w-[94%]">
+                <div className="flex items-center gap-2 text-xs sm:text-sm font-bold text-white">
+                  <ShieldCheck className="w-4 h-4 text-indigo-400 shrink-0" />
+                  <span>Peraturan Kelas</span>
+                  <span className="px-2 py-0.5 rounded-lg bg-indigo-500/20 text-indigo-300 font-black tabular-nums border border-indigo-400/30">
+                    00:{String(rulesSecondsLeft).padStart(2, "0")}
+                  </span>
+                </div>
+                <span className="hidden md:inline text-xs text-slate-300">
+                  • Anda bisa menyalakan Kamera/Share Screen sekarang (otomatis tampil saat waktu habis)
+                </span>
+                <Button
+                  size="sm"
+                  onClick={handleSkipRules}
+                  className="bg-white/10 hover:bg-white/20 text-white font-bold rounded-xl text-xs h-8 border border-white/15"
+                >
+                  <SkipForward className="w-3.5 h-3.5 mr-1" /> Lewati
+                </Button>
+              </div>
+            </div>
           ) : (
-            /* PRIORITY 3 / 4 / 5: LIVE STAGE */
+            /* PRIORITY 4 / 5 / 6: LIVE STAGE */
             <div className="w-full h-full relative bg-[#0B0D11] rounded-2xl overflow-hidden border border-white/10 flex items-center justify-center">
               {/* Screen Share (Largest when active) */}
               {isScreenSharing && screenShareTrack && (

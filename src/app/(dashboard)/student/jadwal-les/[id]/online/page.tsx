@@ -25,6 +25,7 @@ import {
   ExternalLink,
   CheckCircle2,
   Clock,
+  ShieldCheck,
 } from "lucide-react";
 import {
   LiveKitRoom,
@@ -40,6 +41,7 @@ import { cn } from "@/lib/utils";
 import toast from "react-hot-toast";
 import Draggable from "react-draggable";
 import { SessionRatingModal } from "@/components/online/SessionRatingModal";
+import { NtoLofiPlayer } from "@/components/online/NtoLofiPlayer";
 
 type SessionState = "live" | "paused" | "ended";
 type StudentPanelTab = "chat" | "activities" | "qa" | null;
@@ -61,6 +63,9 @@ function StudentOnlineClassStageInner({ params }: { params: Promise<{ id: string
   const [schedule, setSchedule] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [sessionState, setSessionState] = useState<SessionState>("live");
+  const [rulesEndsAt, setRulesEndsAt] = useState<number>(0);
+  const [rulesSecondsLeft, setRulesSecondsLeft] = useState<number>(0);
+  const [hasTutorVideo, setHasTutorVideo] = useState<boolean>(false);
   const [showRatingModal, setShowRatingModal] = useState(false);
 
   // Stage & Control State
@@ -101,6 +106,22 @@ function StudentOnlineClassStageInner({ params }: { params: Promise<{ id: string
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages, activePanel]);
+
+  useEffect(() => {
+    if (!rulesEndsAt) {
+      setRulesSecondsLeft(0);
+      return;
+    }
+
+    const updateTimer = () => {
+      const remaining = Math.max(0, Math.ceil((rulesEndsAt - Date.now()) / 1000));
+      setRulesSecondsLeft(remaining);
+    };
+
+    updateTimer();
+    const timer = setInterval(updateTimer, 250);
+    return () => clearInterval(timer);
+  }, [rulesEndsAt]);
 
   // Restore saved chat
   useEffect(() => {
@@ -217,18 +238,33 @@ function StudentOnlineClassStageInner({ params }: { params: Promise<{ id: string
           setUnreadChat((c) => c + 1);
         }
       })
-      .on("broadcast", { event: "session_state" }, ({ payload }: { payload: { state: SessionState } }) => {
-        if (payload.state === "ended") {
-          triggerEndedState();
-          toast("Kelas telah diakhiri oleh Tutor.", { icon: "🎓" });
-        } else if (payload.state === "paused") {
-          setSessionState("paused");
-          toast("Sesi sedang dijeda sebentar oleh Tutor.", { icon: "⏸️" });
-        } else {
-          setSessionState("live");
-          toast.success("Sesi kelas dilanjutkan!", { icon: "▶️" });
+      .on(
+        "broadcast",
+        { event: "session_state" },
+        ({ payload }: { payload: { state: SessionState; rulesEndsAt?: number } }) => {
+          if (payload.state === "ended") {
+            setRulesEndsAt(0);
+            triggerEndedState();
+            toast("Kelas telah diakhiri oleh Tutor.", { icon: "🎓" });
+          } else if (payload.state === "paused") {
+            setRulesEndsAt(0);
+            setSessionState("paused");
+            toast("Sesi sedang dijeda sebentar oleh Tutor.", { icon: "⏸️" });
+          } else {
+            setSessionState("live");
+            if (typeof payload.rulesEndsAt === "number") {
+              setRulesEndsAt(payload.rulesEndsAt);
+              if (payload.rulesEndsAt > Date.now()) {
+                toast("Peraturan kelas ditampilkan selama 40 detik.", { icon: "📋" });
+              } else {
+                toast.success("Sesi kelas dilanjutkan!", { icon: "▶️" });
+              }
+            } else {
+              toast.success("Sesi kelas dilanjutkan!", { icon: "▶️" });
+            }
+          }
         }
-      })
+      )
       .on("broadcast", { event: "poll" }, ({ payload }: { payload: any }) => {
         setActivePoll(payload);
         setSelectedPollOption(null);
@@ -267,11 +303,16 @@ function StudentOnlineClassStageInner({ params }: { params: Promise<{ id: string
           presences.forEach((p: any) => {
             if (p.role === "tutor" && p.sessionState) {
               if (p.sessionState === "ended") {
+                setRulesEndsAt(0);
                 triggerEndedState();
               } else if (p.sessionState === "paused") {
+                setRulesEndsAt(0);
                 setSessionState("paused");
               } else if (p.sessionState === "live") {
                 setSessionState("live");
+                if (typeof p.rulesEndsAt === "number") {
+                  setRulesEndsAt(p.rulesEndsAt);
+                }
               }
             }
           });
@@ -421,6 +462,21 @@ function StudentOnlineClassStageInner({ params }: { params: Promise<{ id: string
   const activeActivityCount =
     cbtPackages.filter((p) => p.status === "active").length + (activePoll ? 1 : 0);
 
+  const shouldPlayLofi =
+    sessionState === "ended" ||
+    sessionState === "paused" ||
+    rulesSecondsLeft > 0 ||
+    !hasTutorVideo;
+
+  const lofiLabel =
+    sessionState === "ended"
+      ? "Kelas Selesai"
+      : sessionState === "paused"
+      ? "Kelas Dijeda"
+      : rulesSecondsLeft > 0
+      ? "Peraturan Kelas"
+      : "Tunggu Sebentar";
+
   return (
     <div
       ref={stageContainerRef}
@@ -484,6 +540,8 @@ function StudentOnlineClassStageInner({ params }: { params: Promise<{ id: string
       <div className="flex-1 min-h-0 flex relative overflow-hidden">
         {/* Dominant Center Stage */}
         <main className="flex-1 min-w-0 relative bg-black flex items-center justify-center p-2 sm:p-4 overflow-hidden">
+          <NtoLofiPlayer shouldPlay={shouldPlayLofi} label={lofiLabel} />
+
           <div className="w-full h-full relative bg-[#0B0D11] rounded-2xl overflow-hidden border border-white/10 flex items-center justify-center">
             {sessionState === "ended" ? (
               <>
@@ -518,8 +576,28 @@ function StudentOnlineClassStageInner({ params }: { params: Promise<{ id: string
                   </span>
                 </div>
               </>
+            ) : rulesSecondsLeft > 0 ? (
+              <>
+                <img
+                  src="/tampilan-nto/peraturan.webp"
+                  alt="Peraturan Kelas NIA Tutoring Online"
+                  className="w-full h-full object-contain"
+                />
+                <div className="absolute bottom-4 left-1/2 -translate-x-1/2 bg-[#1B1D22]/90 backdrop-blur-md border border-indigo-400/30 px-4 py-2 rounded-2xl shadow-2xl flex items-center gap-2.5">
+                  <ShieldCheck className="w-4 h-4 text-indigo-400 shrink-0" />
+                  <span className="text-xs sm:text-sm font-bold text-white">
+                    Peraturan Kelas • Kelas dimulai dalam{" "}
+                    <span className="text-indigo-300 font-black tabular-nums">
+                      00:{String(rulesSecondsLeft).padStart(2, "0")}
+                    </span>
+                  </span>
+                </div>
+              </>
             ) : (
-              <TutorStreamRenderer schedule={schedule} />
+              <TutorStreamRenderer
+                schedule={schedule}
+                onMediaAvailabilityChange={setHasTutorVideo}
+              />
             )}
 
             {/* Floating On-Stage / Waiting Badge */}
@@ -1052,7 +1130,13 @@ function StudentOnlineClassStageInner({ params }: { params: Promise<{ id: string
   );
 }
 
-function TutorStreamRenderer({ schedule }: { schedule: any }) {
+function TutorStreamRenderer({
+  schedule,
+  onMediaAvailabilityChange,
+}: {
+  schedule: any;
+  onMediaAvailabilityChange?: (hasMedia: boolean) => void;
+}) {
   const pipRef = useRef<HTMLDivElement>(null);
   const tracks = useTracks([Track.Source.Camera, Track.Source.ScreenShare], {
     onlySubscribed: true,
@@ -1072,6 +1156,15 @@ function TutorStreamRenderer({ schedule }: { schedule: any }) {
         t.source === Track.Source.Camera &&
         (!schedule?.tutor_id || t.participant.identity === schedule.tutor_id)
     ) || tracks.find((t) => t.source === Track.Source.Camera && !t.participant.isLocal);
+
+  const hasMedia = Boolean(screenTrack || camTrack);
+
+  useEffect(() => {
+    onMediaAvailabilityChange?.(hasMedia);
+    return () => {
+      onMediaAvailabilityChange?.(false);
+    };
+  }, [hasMedia, onMediaAvailabilityChange]);
 
   if (screenTrack || camTrack) {
     return (
