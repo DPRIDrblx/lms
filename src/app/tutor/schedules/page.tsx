@@ -5,29 +5,42 @@ import { createClient } from "@/lib/supabase";
 import { useAuth } from "@/lib/auth-context";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
-import { Calendar, Clock, MapPin, Users, UserPlus, ArrowRight, CheckCircle2, Building, DoorOpen } from "lucide-react";
+import { Calendar, Clock, MapPin, Users, UserPlus, ArrowRight, CheckCircle2, Building, DoorOpen, CalendarClock, ArrowLeftRight } from "lucide-react";
 import toast from "react-hot-toast";
 import { useRouter } from "next/navigation";
 import { Modal } from "@/components/ui/modal";
 import { TutorProfileWidget } from "@/components/tutor/TutorProfileWidget";
+import { RescheduleModal, TransferTutorModal } from "@/components/schedules/ScheduleActionModals";
 
 export default function TutorSchedulesPage() {
   const { profile } = useAuth();
   const supabase = createClient();
   const router = useRouter();
   const [schedules, setSchedules] = useState<any[]>([]);
+  const [tutors, setTutors] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
+  const [rescheduleTarget, setRescheduleTarget] = useState<any>(null);
+  const [transferTarget, setTransferTarget] = useState<any>(null);
 
   const fetchSchedules = async () => {
     setLoading(true);
     // Fetch upcoming center schedules
     const { data, error } = await supabase
       .from("center_schedules")
-      .select("*, classes(name), tutor:tutor_id(full_name), branch:branch_id(name), room:room_id(room_number)")
+      .select("*, classes(name), tutor:tutor_id(id, full_name, avatar_url), branch:branch_id(name), room:room_id(room_number)")
       .order("schedule_time", { ascending: true });
 
     if (data) {
       setSchedules(data);
+    }
+    try {
+      const res = await fetch("/api/tutors");
+      if (res.ok) {
+        const list = await res.json();
+        if (Array.isArray(list)) setTutors(list);
+      }
+    } catch {
+      // ignore
     }
     setLoading(false);
   };
@@ -116,8 +129,15 @@ export default function TutorSchedulesPage() {
             {mySchedules.map(sched => (
               <Card key={sched.id} className="p-5 border-l-4 border-l-teal-500 flex flex-col h-full hover:shadow-md transition-shadow">
                 <div className="flex-1">
-                  <div className="flex justify-between items-start mb-2">
-                    <h3 className="font-bold text-slate-900 line-clamp-2">{sched.title}</h3>
+                  <div className="flex justify-between items-start mb-2 gap-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <h3 className="font-bold text-slate-900 line-clamp-2">{sched.title}</h3>
+                      {sched.is_rescheduled && (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-amber-100 text-amber-800 text-[10px] font-bold rounded-md">
+                          <CalendarClock className="w-3 h-3" /> Rescheduled
+                        </span>
+                      )}
+                    </div>
                     <span className="px-2.5 py-1 bg-teal-50 text-teal-700 text-xs font-bold rounded-lg border border-teal-100 whitespace-nowrap">
                       {sched.classes?.name || 'Umum'}
                     </span>
@@ -142,13 +162,35 @@ export default function TutorSchedulesPage() {
                   </div>
                 </div>
                 
-                <div className="mt-6 pt-4 border-t border-slate-100 flex gap-2">
+                <div className="mt-6 pt-4 border-t border-slate-100 space-y-2">
                   <Button 
                     onClick={() => router.push(`/tutor/schedules/${sched.id}`)}
                     className="w-full bg-slate-900 hover:bg-slate-800 text-white"
                   >
                     Masuk Workspace <ArrowRight className="w-4 h-4 ml-2" />
                   </Button>
+                  {sched.status !== 'completed' && (
+                    <div className="grid grid-cols-2 gap-2">
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="sm"
+                        onClick={() => setRescheduleTarget(sched)}
+                        className="text-xs font-bold border-amber-200 text-amber-700 bg-amber-50 hover:bg-amber-100"
+                      >
+                        <CalendarClock className="w-3.5 h-3.5 mr-1" /> Reschedule
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="sm"
+                        onClick={() => setTransferTarget(sched)}
+                        className="text-xs font-bold border-indigo-200 text-indigo-700 bg-indigo-50 hover:bg-indigo-100"
+                      >
+                        <ArrowLeftRight className="w-3.5 h-3.5 mr-1" /> Pindah Tutor
+                      </Button>
+                    </div>
+                  )}
                 </div>
               </Card>
             ))}
@@ -293,6 +335,22 @@ export default function TutorSchedulesPage() {
           </div>
         )}
       </Modal>
+
+      <RescheduleModal
+        isOpen={!!rescheduleTarget}
+        onClose={() => setRescheduleTarget(null)}
+        schedule={rescheduleTarget}
+        onSuccess={fetchSchedules}
+      />
+
+      <TransferTutorModal
+        isOpen={!!transferTarget}
+        onClose={() => setTransferTarget(null)}
+        schedule={transferTarget}
+        tutors={tutors}
+        canUnassign={true}
+        onSuccess={() => fetchSchedules()}
+      />
     </div>
   );
 }

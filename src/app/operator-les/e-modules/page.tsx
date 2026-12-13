@@ -84,6 +84,7 @@ export default function CenterEModulesManager() {
       const { error } = await supabase.from("e_modules").insert({
         title,
         pdf_url: publicUrlData.publicUrl,
+        drive_link: publicUrlData.publicUrl,
         target_class_ids: targetClassIds,
         class_id: targetClassIds[0] || null
       });

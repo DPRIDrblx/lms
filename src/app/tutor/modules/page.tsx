@@ -76,7 +76,7 @@ export default function TutorModulesPage() {
               
               <div className="mt-6 pt-4 border-t border-slate-100">
                 <a 
-                  href={mod.drive_link}
+                  href={mod.pdf_url || mod.drive_link || "#"}
                   target="_blank"
                   rel="noreferrer"
                   className="flex items-center justify-center w-full px-4 py-2 bg-slate-900 text-white font-bold rounded-lg hover:bg-slate-800 transition-colors"

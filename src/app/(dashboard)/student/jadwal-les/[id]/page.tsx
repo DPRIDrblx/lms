@@ -4,7 +4,7 @@ import { useEffect, useState, use } from "react";
 import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase";
 import { useAuth } from "@/lib/auth-context";
-import { Calendar, Clock, MapPin, User, BookOpen, Link2, FileText, ChevronLeft, Star, KeyRound, CheckCircle2, MessageSquare, Send, ThumbsUp, AlertCircle, Camera, Loader2, ChevronDown, ChevronUp, PlayCircle, Users, Video } from "lucide-react";
+import { Calendar, Clock, MapPin, User, BookOpen, Link2, FileText, ChevronLeft, Star, KeyRound, CheckCircle2, MessageSquare, Send, ThumbsUp, AlertCircle, Camera, Loader2, ChevronDown, ChevronUp, PlayCircle, Users, Video, CalendarClock } from "lucide-react";
 import { CenterLoader } from "@/components/ui/center-loader";
 import { Button } from "@/components/ui/button";
 import { format } from "date-fns";
@@ -435,6 +435,26 @@ export default function StudentScheduleDetail({ params }: { params: Promise<{ id
             </div>
           </div>
         </div>
+
+        {/* Reschedule Notice */}
+        {schedule.is_rescheduled && (
+          <div className="bg-amber-50 border border-amber-200 rounded-2xl p-4 flex items-start gap-3 shadow-sm">
+            <div className="w-9 h-9 rounded-xl bg-amber-100 text-amber-700 flex items-center justify-center shrink-0">
+              <CalendarClock className="w-5 h-5" />
+            </div>
+            <div className="text-sm">
+              <p className="font-black text-amber-900">Sesi ini telah dijadwalkan ulang (Reschedule)</p>
+              {schedule.rescheduled_from && (
+                <p className="text-xs text-amber-700 font-medium mt-0.5">
+                  Jadwal sebelumnya: {new Date(schedule.rescheduled_from).toLocaleString('id-ID', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit' })} WIB
+                </p>
+              )}
+              {schedule.reschedule_reason && (
+                <p className="text-xs text-amber-800 mt-1 italic">Alasan: &ldquo;{schedule.reschedule_reason}&rdquo;</p>
+              )}
+            </div>
+          </div>
+        )}
 
         {/* Layout Berbasis Accordion / Tabs */}
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">

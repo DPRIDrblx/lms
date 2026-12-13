@@ -4,7 +4,7 @@ import { useAuth } from "@/lib/auth-context";
 import { createClient } from "@/lib/supabase";
 import { useEffect, useState, useMemo } from "react";
 import { useRouter } from "next/navigation";
-import { Calendar, Clock, CheckCircle2, ChevronRight, Star, Link2, KeyRound, FileText, PackageOpen, User, BookOpen, MapPin } from "lucide-react";
+import { Calendar, Clock, CheckCircle2, ChevronRight, Star, Link2, KeyRound, FileText, PackageOpen, User, BookOpen, MapPin, CalendarClock } from "lucide-react";
 import { CenterLoader } from "@/components/ui/center-loader";
 import { Card } from "@/components/ui/card";
 
@@ -231,6 +231,11 @@ export default function JadwalLesPage() {
                                 <span className="w-1.5 h-1.5 rounded-full bg-indigo-500 animate-pulse"></span> Online
                               </span>
                             )}
+                            {schedule.is_rescheduled && (
+                              <span className="shrink-0 flex items-center gap-1 px-2.5 py-1 rounded-[6px] text-[10px] font-black uppercase tracking-wider bg-amber-100 text-amber-800 border border-amber-200 shadow-sm">
+                                <CalendarClock className="w-3 h-3" /> Dijadwalkan Ulang
+                              </span>
+                            )}
                           </div>
                           {isToday && (
                             <span className="shrink-0 px-2.5 py-1 rounded-[6px] text-[10px] font-black uppercase tracking-wider bg-teal-100 text-[#0D6D76]">
@@ -322,11 +327,16 @@ export default function JadwalLesPage() {
                   </div>
                   
                   <div className="flex-1 p-6 flex flex-col justify-center min-w-0">
-                    <div className="flex items-center gap-2 mb-1">
+                    <div className="flex flex-wrap items-center gap-2 mb-1">
                       <h3 className="text-xl text-slate-800 transition-colors font-black group-hover:text-blue-600">{schedule.title}</h3>
                       {isToday && <span className="px-2 py-0.5 text-[10px] uppercase rounded-full tracking-wider bg-yellow-400 text-yellow-900 font-black">
                         Hari Ini
                       </span>}
+                      {schedule.is_rescheduled && (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] uppercase rounded-full tracking-wider bg-amber-100 text-amber-800 font-black border border-amber-200">
+                          <CalendarClock className="w-3 h-3" /> Dijadwalkan Ulang
+                        </span>
+                      )}
                     </div>
                     
                     {schedule.description && (

@@ -1,44 +1,122 @@
 "use client";
 
-import { useEffect, useState, use, useRef } from "react";
+import { useEffect, useState, use, useRef, useCallback } from "react";
 import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase";
 import { useAuth } from "@/lib/auth-context";
 import { Button } from "@/components/ui/button";
-import { ChevronLeft, MessageSquare, MonitorUp, X, UserCircle2, MicOff, VideoOff, Settings, Users, Video, Mic, MonitorPlay, Sparkles } from "lucide-react";
-import { LiveKitRoom, useLocalParticipant, VideoTrack, useTracks } from "@livekit/components-react";
+import {
+  ChevronLeft,
+  MessageSquare,
+  MonitorUp,
+  X,
+  UserCircle2,
+  MicOff,
+  Users,
+  Video,
+  VideoOff,
+  Mic,
+  Sparkles,
+  PauseCircle,
+  PlayCircle,
+  HelpCircle,
+  Hand,
+  PhoneOff,
+  Maximize2,
+  Minimize2,
+  CheckCircle2,
+  Send,
+  Plus,
+  ExternalLink,
+  Bell,
+} from "lucide-react";
+import {
+  LiveKitRoom,
+  useLocalParticipant,
+  VideoTrack,
+  useTracks,
+  RoomAudioRenderer,
+} from "@livekit/components-react";
 import { Track } from "livekit-client";
 import "@livekit/components-styles";
 import { CenterLoader } from "@/components/ui/center-loader";
 import { cn } from "@/lib/utils";
 import toast from "react-hot-toast";
-import Draggable from 'react-draggable';
+import Draggable from "react-draggable";
+
+type SessionState = "live" | "paused" | "ended";
+type PanelTab = "chat" | "qa" | "activities" | "participants" | null;
+
+interface ChatMessage {
+  id: string;
+  sender: string;
+  text: string;
+  time: string;
+  isHost?: boolean;
+}
 
 function TutorOnlineClassStageInner({ params }: { params: Promise<{ id: string }> }) {
   const resolvedParams = use(params);
   const router = useRouter();
-  const { user } = useAuth();
+  const { user, profile } = useAuth();
   const supabase = createClient();
+
   const [schedule, setSchedule] = useState<any>(null);
   const [loading, setLoading] = useState(true);
+  const [sessionState, setSessionState] = useState<SessionState>("live");
 
-  // Realtime State
-  const [messages, setMessages] = useState<{id: string, sender: string, text: string, time: string, isHost?: boolean}[]>([]);
+  // Drawer & Modal UI State
+  const [activePanel, setActivePanel] = useState<PanelTab>(null);
+  const [unreadChat, setUnreadChat] = useState(0);
+  const [showEndConfirm, setShowEndConfirm] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+
+  // Realtime Communication State
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [chatInput, setChatInput] = useState("");
-  const [showManageStudents, setShowManageStudents] = useState(false);
-  const [showSettings, setShowSettings] = useState(false);
-  const [showPollModal, setShowPollModal] = useState(false);
+  const [qaList, setQaList] = useState<any[]>([]);
+  const [cbtPackages, setCbtPackages] = useState<any[]>([]);
   const [pollForm, setPollForm] = useState({ question: "", options: ["", ""] });
+  const [activePollMeta, setActivePollMeta] = useState<{
+    question: string;
+    options: string[];
+  } | null>(null);
   const [pollResults, setPollResults] = useState<{ [key: string]: number }>({});
   const [onlineUsers, setOnlineUsers] = useState<any[]>([]);
   const [raisedHands, setRaisedHands] = useState<any[]>([]);
-  
-  const channelRef = useRef<any>(null);
+  const [onStageStudents, setOnStageStudents] = useState<any[]>([]);
 
+  const channelRef = useRef<any>(null);
+  const stageContainerRef = useRef<HTMLDivElement>(null);
+  const pipRef = useRef<HTMLDivElement>(null);
+  const chatEndRef = useRef<HTMLDivElement>(null);
+  const activePanelRef = useRef<PanelTab>(activePanel);
+  const sessionStateRef = useRef<SessionState>(sessionState);
+
+  useEffect(() => {
+    activePanelRef.current = activePanel;
+    if (activePanel === "chat") setUnreadChat(0);
+  }, [activePanel]);
+
+  useEffect(() => {
+    sessionStateRef.current = sessionState;
+  }, [sessionState]);
+
+  useEffect(() => {
+    chatEndRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [messages, activePanel]);
+
+  // Restore saved chat
   useEffect(() => {
     if (resolvedParams.id) {
       const saved = localStorage.getItem(`chat_${resolvedParams.id}`);
-      if (saved) setMessages(JSON.parse(saved));
+      if (saved) {
+        try {
+          setMessages(JSON.parse(saved));
+        } catch {
+          // ignore
+        }
+      }
     }
   }, [resolvedParams.id]);
 
@@ -48,6 +126,30 @@ function TutorOnlineClassStageInner({ params }: { params: Promise<{ id: string }
     }
   }, [messages, resolvedParams.id]);
 
+  const tutorDisplayName =
+    schedule?.tutor?.full_name ||
+    profile?.full_name ||
+    (user as any)?.user_metadata?.full_name ||
+    "Tutor";
+
+  const fetchQaAndActivities = useCallback(async () => {
+    if (!resolvedParams.id) return;
+    const [{ data: qas }, { data: pkgs }] = await Promise.all([
+      supabase
+        .from("class_qa_board")
+        .select("*, profiles(full_name)")
+        .eq("schedule_id", resolvedParams.id)
+        .order("created_at", { ascending: false }),
+      supabase
+        .from("session_cbt_packages")
+        .select("*")
+        .eq("schedule_id", resolvedParams.id)
+        .order("created_at", { ascending: false }),
+    ]);
+    if (qas) setQaList(qas);
+    if (pkgs) setCbtPackages(pkgs);
+  }, [resolvedParams.id, supabase]);
+
   useEffect(() => {
     const fetchSchedule = async () => {
       const { data: schedData } = await supabase
@@ -55,100 +157,223 @@ function TutorOnlineClassStageInner({ params }: { params: Promise<{ id: string }
         .select("*, tutor:tutor_id(full_name, avatar_url)")
         .eq("id", resolvedParams.id)
         .single();
-      
-      setSchedule(schedData);
+
+      if (schedData) {
+        setSchedule(schedData);
+        const initialState: SessionState =
+          schedData.online_session_state === "paused"
+            ? "paused"
+            : schedData.online_session_state === "ended"
+            ? "ended"
+            : "live";
+        setSessionState(initialState);
+      }
+      await fetchQaAndActivities();
       setLoading(false);
     };
     fetchSchedule();
 
-    if (resolvedParams.id && user) {
-      const channel = supabase.channel(`room_${resolvedParams.id}`, {
-        config: { presence: { key: user.id } }
+    const interval = setInterval(fetchQaAndActivities, 6000);
+    return () => clearInterval(interval);
+  }, [resolvedParams.id, supabase, fetchQaAndActivities]);
+
+  // Setup Supabase Realtime Channel
+  useEffect(() => {
+    if (!resolvedParams.id || !user) return;
+
+    const channel = supabase.channel(`room_${resolvedParams.id}`, {
+      config: { presence: { key: user.id } },
+    });
+
+    channel
+      .on("broadcast", { event: "chat" }, ({ payload }: { payload: ChatMessage }) => {
+        setMessages((prev) => {
+          if (prev.some((m) => m.id === payload.id)) return prev;
+          return [...prev, payload];
+        });
+        if (activePanelRef.current !== "chat" && !payload.isHost) {
+          setUnreadChat((c) => c + 1);
+        }
+      })
+      .on("broadcast", { event: "new_qa" }, () => {
+        fetchQaAndActivities();
+        toast("Ada pertanyaan baru di Tanya Tutor!", { icon: "❓" });
+      })
+      .on("broadcast", { event: "student_poll_answer" }, ({ payload }: { payload: any }) => {
+        setPollResults((prev) => ({
+          ...prev,
+          [payload.optionIndex]: (prev[payload.optionIndex] || 0) + 1,
+        }));
+      })
+      .on("broadcast", { event: "raise_hand" }, ({ payload }: { payload: any }) => {
+        toast(`${payload.studentName} meminta naik ke panggung ✋`, { icon: "✋" });
+        setRaisedHands((prev) => {
+          if (prev.find((h) => h.id === payload.id)) return prev;
+          return [...prev, payload];
+        });
+      })
+      .on("broadcast", { event: "cancel_hand_raise" }, ({ payload }: { payload: any }) => {
+        setRaisedHands((prev) => prev.filter((h) => h.id !== payload.id));
+      })
+      .on("broadcast", { event: "student_leave_stage" }, ({ payload }: { payload: any }) => {
+        setOnStageStudents((prev) => prev.filter((s) => s.id !== payload.id));
+      })
+      .on("presence", { event: "sync" }, () => {
+        const state = channel.presenceState();
+        const users: any[] = [];
+        Object.values(state).forEach((presences: any) => {
+          presences.forEach((p: any) => {
+            if (p.role === "student") users.push(p);
+          });
+        });
+        setOnlineUsers(users);
+      })
+      .subscribe(async (status: any) => {
+        if (status === "SUBSCRIBED") {
+          await channel.track({
+            user_id: user.id,
+            name: tutorDisplayName,
+            role: "tutor",
+            sessionState: sessionStateRef.current,
+          });
+        }
       });
 
-      channel
-        .on('broadcast', { event: 'chat' }, ({ payload }: { payload: any }) => {
-          setMessages(prev => [...prev, payload]);
-        })
-        .on('broadcast', { event: 'student_poll_answer' }, ({ payload }: { payload: any }) => {
-          setPollResults(prev => ({
-            ...prev,
-            [payload.optionIndex]: (prev[payload.optionIndex] || 0) + 1
-          }));
-        })
-        .on('broadcast', { event: 'raise_hand' }, ({ payload }: { payload: any }) => {
-          toast(`${payload.studentName} mengacungkan tangan! ✋`, { icon: '✋' });
-          setRaisedHands(prev => {
-             if (prev.find(h => h.id === payload.id)) return prev;
-             return [...prev, payload];
-          });
-        })
-        .on('presence', { event: 'sync' }, () => {
-          const state = channel.presenceState();
-          const users: any[] = [];
-          Object.values(state).forEach((presences: any) => {
-            presences.forEach((p: any) => {
-              if (p.role === 'student') users.push(p);
-            });
-          });
-          setOnlineUsers(users);
-        })
-        .subscribe(async (status: any) => {
-          if (status === 'SUBSCRIBED') {
-            await channel.track({
-              user_id: user.id,
-              name: (user as any)?.user_metadata?.full_name || 'Tutor',
-              role: 'tutor'
-            });
-          }
-        });
+    channelRef.current = channel;
 
-      channelRef.current = channel;
+    return () => {
+      supabase.removeChannel(channel);
+    };
+  }, [resolvedParams.id, user, supabase, tutorDisplayName, fetchQaAndActivities]);
 
-      return () => {
-        supabase.removeChannel(channel);
-      };
-    }
-  }, [resolvedParams.id, user, supabase]);
-
-  // AV State
-  const { localParticipant, isCameraEnabled, isMicrophoneEnabled, isScreenShareEnabled } = useLocalParticipant();
+  // LiveKit AV Hooks
+  const {
+    localParticipant,
+    isCameraEnabled,
+    isMicrophoneEnabled,
+    isScreenShareEnabled,
+  } = useLocalParticipant();
   const isCameraOn = isCameraEnabled;
   const isMicOn = isMicrophoneEnabled;
   const isScreenSharing = isScreenShareEnabled;
-  
-  const tracks = useTracks([Track.Source.ScreenShare], { onlySubscribed: false });
-  const screenShareTrack = tracks.find(t => t.source === Track.Source.ScreenShare && t.participant.isLocal);
+
+  const tracks = useTracks([Track.Source.Camera, Track.Source.ScreenShare], {
+    onlySubscribed: false,
+  });
+  const screenShareTrack = tracks.find(
+    (t) => t.source === Track.Source.ScreenShare && t.participant.isLocal
+  );
+  const cameraTrack = tracks.find(
+    (t) => t.source === Track.Source.Camera && t.participant.isLocal
+  );
+
+  const broadcastTutorMediaState = useCallback(
+    (cam: boolean, screen: boolean) => {
+      channelRef.current?.send({
+        type: "broadcast",
+        event: "tutor_state",
+        payload: { isCameraOn: cam, isScreenSharing: screen },
+      });
+    },
+    []
+  );
 
   const toggleCamera = async () => {
-    await localParticipant.setCameraEnabled(!isCameraEnabled);
+    if (sessionState !== "live") {
+      toast.error("Lanjutkan sesi terlebih dahulu sebelum menyalakan kamera.");
+      return;
+    }
+    const next = !isCameraEnabled;
+    await localParticipant.setCameraEnabled(next);
+    broadcastTutorMediaState(next, isScreenSharing);
   };
 
   const toggleMic = async () => {
+    if (sessionState !== "live") {
+      toast.error("Lanjutkan sesi terlebih dahulu sebelum menyalakan mikrofon.");
+      return;
+    }
     await localParticipant.setMicrophoneEnabled(!isMicrophoneEnabled);
   };
 
   const toggleScreenShare = async () => {
-    await localParticipant.setScreenShareEnabled(!isScreenShareEnabled, { audio: true });
+    if (sessionState !== "live") {
+      toast.error("Lanjutkan sesi terlebih dahulu sebelum membagikan layar.");
+      return;
+    }
+    const next = !isScreenShareEnabled;
+    await localParticipant.setScreenShareEnabled(next, { audio: true });
+    broadcastTutorMediaState(isCameraOn, next);
   };
 
   const stopAllStreams = async () => {
     if (isCameraEnabled) await localParticipant.setCameraEnabled(false);
     if (isMicrophoneEnabled) await localParticipant.setMicrophoneEnabled(false);
     if (isScreenShareEnabled) await localParticipant.setScreenShareEnabled(false);
+    broadcastTutorMediaState(false, false);
+  };
+
+  const persistSessionState = async (nextState: SessionState) => {
+    setSessionState(nextState);
+    sessionStateRef.current = nextState;
+
+    channelRef.current?.send({
+      type: "broadcast",
+      event: "session_state",
+      payload: { state: nextState },
+    });
+
+    if (user && channelRef.current) {
+      try {
+        await channelRef.current.track({
+          user_id: user.id,
+          name: tutorDisplayName,
+          role: "tutor",
+          sessionState: nextState,
+        });
+      } catch {
+        // ignore tracking errors
+      }
+    }
+
+    // Best-effort DB update (ignores silently if optional column missing)
+    await supabase
+      .from("center_schedules")
+      .update({ online_session_state: nextState })
+      .eq("id", resolvedParams.id);
+  };
+
+  const handleTogglePause = async () => {
+    if (sessionState === "ended") return;
+    if (sessionState === "live") {
+      await stopAllStreams();
+      await persistSessionState("paused");
+      toast("Sesi dijeda — layar siswa menampilkan status jeda.", { icon: "⏸️" });
+    } else {
+      await persistSessionState("live");
+      toast.success("Sesi dilanjutkan kembali!");
+    }
+  };
+
+  const handleEndClass = async () => {
+    setShowEndConfirm(false);
+    await stopAllStreams();
+    await persistSessionState("ended");
+    toast.success("Kelas selesai! Pop-up rating otomatis dikirim ke siswa.");
   };
 
   const handleSendChat = (e: React.FormEvent) => {
     e.preventDefault();
     if (!chatInput.trim()) return;
-    const msg = {
-      id: Date.now().toString(),
-      sender: schedule?.tutor?.full_name || (user as any)?.user_metadata?.full_name || 'Tutor',
-      text: chatInput,
-      time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-      isHost: true
+    const msg: ChatMessage = {
+      id: `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      sender: tutorDisplayName,
+      text: chatInput.trim(),
+      time: new Date().toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" }),
+      isHost: true,
     };
-    channelRef.current?.send({ type: 'broadcast', event: 'chat', payload: msg });
+    setMessages((prev) => [...prev, msg]);
+    channelRef.current?.send({ type: "broadcast", event: "chat", payload: msg });
     setChatInput("");
   };
 
@@ -158,418 +383,855 @@ function TutorOnlineClassStageInner({ params }: { params: Promise<{ id: string }
       toast.error("Pertanyaan tidak boleh kosong!");
       return;
     }
-    
-    const validOptions = pollForm.options.filter(o => o.trim() !== "");
+    const validOptions = pollForm.options.filter((o) => o.trim() !== "");
     if (validOptions.length < 2) {
       toast.error("Berikan minimal 2 pilihan jawaban!");
       return;
     }
 
     setPollResults({});
+    setActivePollMeta({ question: pollForm.question, options: validOptions });
     channelRef.current?.send({
-      type: 'broadcast',
-      event: 'poll',
+      type: "broadcast",
+      event: "poll",
       payload: {
         question: pollForm.question,
-        options: validOptions
-      }
+        options: validOptions,
+      },
     });
+    toast.success("Polling langsung dikirim ke layar siswa!");
+  };
 
-    toast.success("Aktivitas/Polling berhasil dikirim ke layar siswa!");
-    setShowPollModal(false);
+  const handleMarkQaAnswered = async (qaId: string, current: boolean) => {
+    await supabase
+      .from("class_qa_board")
+      .update({ is_answered: !current })
+      .eq("id", qaId);
+    setQaList((prev) =>
+      prev.map((q) => (q.id === qaId ? { ...q, is_answered: !current } : q))
+    );
+  };
+
+  const handleAcceptStage = (student: { id: string; studentName: string }) => {
+    channelRef.current?.send({
+      type: "broadcast",
+      event: "accept_hand_raise",
+      payload: { id: student.id },
+    });
+    setRaisedHands((prev) => prev.filter((h) => h.id !== student.id));
+    setOnStageStudents((prev) =>
+      prev.some((s) => s.id === student.id) ? prev : [...prev, student]
+    );
+    toast.success(`${student.studentName} diizinkan naik ke panggung!`);
+  };
+
+  const handleRemoveFromStage = (studentId: string) => {
+    channelRef.current?.send({
+      type: "broadcast",
+      event: "remove_from_stage",
+      payload: { id: studentId },
+    });
+    setOnStageStudents((prev) => prev.filter((s) => s.id !== studentId));
+    toast("Siswa diturunkan dari panggung.");
+  };
+
+  const toggleFullscreen = async () => {
+    if (!stageContainerRef.current) return;
+    if (!document.fullscreenElement) {
+      await stageContainerRef.current.requestFullscreen?.();
+      setIsFullscreen(true);
+    } else {
+      await document.exitFullscreen?.();
+      setIsFullscreen(false);
+    }
+  };
+
+  const togglePanel = (tab: PanelTab) => {
+    setActivePanel((prev) => (prev === tab ? null : tab));
   };
 
   if (loading) {
     return (
-      <div className="min-h-screen bg-slate-50 flex flex-col items-center justify-center">
+      <div className="min-h-screen bg-[#121418] text-white flex flex-col items-center justify-center">
         <CenterLoader size="lg" />
-        <p className="text-slate-500 mt-4 animate-pulse font-medium">Menyiapkan Ruangan Kelas...</p>
+        <p className="text-slate-400 mt-4 animate-pulse font-medium">
+          Menyiapkan Ruangan NIA Tutoring Online...
+        </p>
       </div>
     );
   }
 
   if (!schedule) return null;
 
+  const unansweredQaCount = qaList.filter((q) => !q.is_answered).length;
+  const totalNotifications = raisedHands.length;
+
   return (
-    <div className="fixed inset-0 z-[100] bg-slate-50 text-slate-800 flex flex-col overflow-hidden font-sans">
-      
-      {/* Header */}
-      <header className="h-16 border-b border-slate-200 bg-white flex items-center justify-between px-6 shadow-sm relative z-20">
-        <div className="flex items-center gap-4">
-          <button 
+    <div
+      ref={stageContainerRef}
+      className="fixed inset-0 z-[100] bg-[#121418] text-white flex flex-col overflow-hidden font-sans select-none"
+    >
+      {/* Audio Renderer for on-stage students */}
+      <RoomAudioRenderer />
+
+      {/* Top Zoom-style Header */}
+      <header className="h-14 border-b border-white/10 bg-[#1B1D22]/95 backdrop-blur-md flex items-center justify-between px-3 sm:px-5 shrink-0 z-20">
+        <div className="flex items-center gap-3 min-w-0">
+          <button
             onClick={() => router.back()}
-            className="w-10 h-10 rounded-full bg-slate-100 hover:bg-slate-200 flex items-center justify-center transition-colors"
+            className="w-9 h-9 rounded-xl bg-white/10 hover:bg-white/15 flex items-center justify-center transition-colors shrink-0"
+            title="Kembali ke Workspace"
           >
-            <ChevronLeft className="w-5 h-5 text-slate-600" />
+            <ChevronLeft className="w-5 h-5 text-slate-200" />
           </button>
-          <div className="flex flex-col">
-            <h1 className="font-bold text-base md:text-lg text-slate-900 leading-tight flex items-center gap-2">
-              {schedule.title}
-              <span className="bg-red-500 text-white text-[10px] font-black uppercase px-2 py-0.5 rounded-full tracking-wider animate-pulse">Live</span>
-            </h1>
-            <p className="text-xs text-slate-500 font-medium">Panggung Virtual • Tuan Rumah (Host)</p>
+          <div className="min-w-0">
+            <div className="flex items-center gap-2">
+              <h1 className="font-bold text-sm sm:text-base text-white truncate">
+                {schedule.title}
+              </h1>
+              {sessionState === "live" && (
+                <span className="shrink-0 bg-red-600 text-white text-[10px] font-black uppercase px-2 py-0.5 rounded-full tracking-wider flex items-center gap-1">
+                  <span className="w-1.5 h-1.5 rounded-full bg-white animate-pulse" />
+                  LIVE
+                </span>
+              )}
+              {sessionState === "paused" && (
+                <span className="shrink-0 bg-amber-500 text-slate-950 text-[10px] font-black uppercase px-2 py-0.5 rounded-full tracking-wider">
+                  DIJEDA
+                </span>
+              )}
+              {sessionState === "ended" && (
+                <span className="shrink-0 bg-emerald-500 text-slate-950 text-[10px] font-black uppercase px-2 py-0.5 rounded-full tracking-wider">
+                  SELESAI
+                </span>
+              )}
+            </div>
+            <p className="text-[11px] text-slate-400 font-medium truncate">
+              NIA Tutoring Online • Host: {tutorDisplayName}
+            </p>
           </div>
         </div>
-        <Button 
-          onClick={() => { stopAllStreams(); router.back(); }}
-          className="bg-red-50 hover:bg-red-100 text-red-600 font-bold border border-red-200 rounded-xl"
-        >
-          Akhiri Kelas
-        </Button>
+
+        <div className="flex items-center gap-2 shrink-0">
+          <div className="hidden sm:flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/5 border border-white/10 text-xs font-semibold text-slate-300">
+            <Users className="w-3.5 h-3.5 text-emerald-400" />
+            <span>{onlineUsers.length} Siswa</span>
+          </div>
+          <button
+            onClick={toggleFullscreen}
+            className="w-9 h-9 rounded-xl bg-white/10 hover:bg-white/15 flex items-center justify-center transition-colors"
+            title={isFullscreen ? "Keluar Layar Penuh" : "Layar Penuh"}
+          >
+            {isFullscreen ? (
+              <Minimize2 className="w-4 h-4 text-slate-200" />
+            ) : (
+              <Maximize2 className="w-4 h-4 text-slate-200" />
+            )}
+          </button>
+        </div>
       </header>
 
-      {/* Main Content Area */}
-      <div className="flex-1 min-h-0 flex overflow-hidden relative z-10 p-4 gap-4">
-        
-        {/* Stage / Podium Area (Center) */}
-        <main className="flex-1 min-w-0 flex flex-col relative bg-slate-200/50 rounded-2xl border border-slate-200 overflow-hidden shadow-inner">
-          
-          {/* Main Video Display */}
-          <div className="flex-1 min-h-0 relative flex items-center justify-center p-4">
-            
-            {/* 1. Screen Share Takes Priority */}
-            {isScreenSharing && screenShareTrack && (
-              <div className="w-full h-full relative bg-black rounded-xl overflow-hidden shadow-lg border border-slate-300">
-                <VideoTrack 
-                  trackRef={screenShareTrack} 
-                  className="w-full h-full object-contain"
-                />
-                <div className="absolute top-4 left-4 bg-blue-600/90 backdrop-blur-md px-3 py-1.5 rounded-lg text-white flex items-center gap-2 shadow-sm">
-                  <MonitorUp className="w-4 h-4" />
-                  <span className="text-xs font-bold">Membagikan Layar</span>
+      {/* Main Content Stage + Toggleable Side Panel */}
+      <div className="flex-1 min-h-0 flex relative overflow-hidden">
+        {/* Center Dominant Stage */}
+        <main className="flex-1 min-w-0 relative bg-black flex items-center justify-center p-2 sm:p-4 overflow-hidden">
+          {/* PRIORITY 1: CLASS ENDED GIF */}
+          {sessionState === "ended" ? (
+            <div className="w-full h-full relative flex items-center justify-center bg-black rounded-2xl overflow-hidden border border-white/10">
+              <img
+                src="/tampilan-nto/kelas-selesai.gif"
+                alt="Kelas Selesai"
+                className="w-full h-full object-contain"
+              />
+              <div className="absolute bottom-5 left-1/2 -translate-x-1/2 bg-[#1B1D22]/90 backdrop-blur-md border border-white/15 px-5 py-3 rounded-2xl shadow-2xl flex flex-wrap items-center justify-center gap-4">
+                <div className="text-xs sm:text-sm font-bold text-emerald-400 flex items-center gap-2">
+                  <CheckCircle2 className="w-4 h-4 shrink-0" />
+                  Kelas telah diakhiri. Pop-up rating dikirim ke siswa.
                 </div>
+                <Button
+                  size="sm"
+                  onClick={() => router.push(`/tutor/schedules/${resolvedParams.id}`)}
+                  className="bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-xl"
+                >
+                  Kembali ke Workspace
+                </Button>
               </div>
-            )}
-
-            {/* 2. Camera Display (If no screen share, camera is big. If screen share, camera is small in corner) */}
-            {isCameraOn && (
-              <Draggable bounds="parent" disabled={!isScreenSharing}>
-                <div className={cn(
-                  "relative bg-black overflow-hidden shadow-lg border border-slate-300",
-                  isScreenSharing 
-                    ? "absolute bottom-6 right-6 w-48 aspect-video rounded-xl z-20 shadow-2xl ring-4 ring-white/50 cursor-move" 
-                    : "w-full h-full rounded-xl transition-all duration-300"
-                )}>
-                  {tracks.find(t => t.source === Track.Source.Camera && t.participant.isLocal) && (
-                    <VideoTrack 
-                      trackRef={tracks.find(t => t.source === Track.Source.Camera && t.participant.isLocal) as any} 
-                      className={cn("w-full h-full", isScreenSharing ? "object-cover" : "object-contain scale-x-[-1]")}
-                    />
-                  )}
-                  {!isScreenSharing && (
-                    <div className="absolute top-4 left-4 bg-emerald-600/90 backdrop-blur-md px-3 py-1.5 rounded-lg text-white flex items-center gap-2 shadow-sm pointer-events-none">
-                      <Video className="w-4 h-4" />
-                      <span className="text-xs font-bold">Kamera Anda</span>
-                    </div>
-                  )}
-                  <div className="absolute bottom-2 right-2 bg-black/60 px-2 py-1 rounded text-white text-xs font-bold flex items-center gap-2 pointer-events-none">
-                    {!isMicOn && <MicOff className="w-3 h-3 text-red-400" />}
-                    {schedule.tutor?.full_name?.split(' ')[0]}
+            </div>
+          ) : sessionState === "paused" ? (
+            /* PRIORITY 2: PAUSED GIF */
+            <div className="w-full h-full relative flex items-center justify-center bg-black rounded-2xl overflow-hidden border border-amber-500/30">
+              <img
+                src="/tampilan-nto/kelas-dijeda.gif"
+                alt="Kelas Dijeda"
+                className="w-full h-full object-contain"
+              />
+              <div className="absolute bottom-5 left-1/2 -translate-x-1/2 bg-[#1B1D22]/90 backdrop-blur-md border border-amber-500/30 px-5 py-3 rounded-2xl shadow-2xl flex items-center gap-4">
+                <span className="text-xs sm:text-sm font-bold text-amber-300">
+                  Sesi sedang dijeda sementara
+                </span>
+                <Button
+                  size="sm"
+                  onClick={handleTogglePause}
+                  className="bg-emerald-500 hover:bg-emerald-600 text-slate-950 font-black rounded-xl"
+                >
+                  <PlayCircle className="w-4 h-4 mr-1.5" /> Lanjutkan Sesi
+                </Button>
+              </div>
+            </div>
+          ) : (
+            /* PRIORITY 3 / 4 / 5: LIVE STAGE */
+            <div className="w-full h-full relative bg-[#0B0D11] rounded-2xl overflow-hidden border border-white/10 flex items-center justify-center">
+              {/* Screen Share (Largest when active) */}
+              {isScreenSharing && screenShareTrack && (
+                <div className="w-full h-full relative bg-black">
+                  <VideoTrack
+                    trackRef={screenShareTrack}
+                    className="w-full h-full object-contain"
+                  />
+                  <div className="absolute top-3 left-3 bg-emerald-600/90 backdrop-blur-md px-3 py-1.5 rounded-lg text-white flex items-center gap-2 shadow-md">
+                    <MonitorUp className="w-4 h-4" />
+                    <span className="text-xs font-bold">Anda Sedang Share Screen</span>
                   </div>
                 </div>
-              </Draggable>
-            )}
+              )}
 
-            {/* 3. Placeholder (If both are off) */}
-            {!isScreenSharing && !isCameraOn && (
-              <div className="flex flex-col items-center justify-center text-center p-8">
-                <div className="w-28 h-28 bg-white rounded-full border-4 border-slate-100 flex items-center justify-center shadow-md mb-6 relative">
-                  {schedule.tutor?.avatar_url ? (
-                    <img src={schedule.tutor.avatar_url} className="w-full h-full rounded-full object-cover" alt="Tutor" />
-                  ) : (
-                    <UserCircle2 className="w-12 h-12 text-slate-300" />
-                  )}
-                  {!isMicOn && (
-                    <div className="absolute -bottom-2 -right-2 bg-white border border-slate-200 p-2 rounded-full shadow-sm">
-                      <MicOff className="w-4 h-4 text-red-500" />
+              {/* Camera: PiP if Screen Sharing, Full Stage if Camera Only */}
+              {isCameraOn && cameraTrack && (
+                <Draggable nodeRef={pipRef} bounds="parent" disabled={!isScreenSharing}>
+                  <div
+                    ref={pipRef}
+                    className={cn(
+                      "relative bg-slate-900 overflow-hidden shadow-2xl border border-white/20",
+                      isScreenSharing
+                        ? "absolute bottom-4 right-4 w-40 sm:w-56 aspect-video rounded-xl z-20 ring-2 ring-white/30 cursor-move"
+                        : "w-full h-full rounded-2xl"
+                    )}
+                  >
+                    <VideoTrack
+                      trackRef={cameraTrack}
+                      className={cn(
+                        "w-full h-full",
+                        isScreenSharing ? "object-cover scale-x-[-1]" : "object-contain scale-x-[-1]"
+                      )}
+                    />
+                    <div className="absolute bottom-2 left-2 bg-black/70 backdrop-blur px-2.5 py-1 rounded-lg text-white text-xs font-bold flex items-center gap-1.5 pointer-events-none">
+                      {!isMicOn && <MicOff className="w-3 h-3 text-red-400" />}
+                      <span>{tutorDisplayName} (Anda)</span>
                     </div>
-                  )}
+                  </div>
+                </Draggable>
+              )}
+
+              {/* Waiting State GIF when neither Screen Share nor Camera is active */}
+              {!isScreenSharing && !isCameraOn && (
+                <div className="w-full h-full relative flex items-center justify-center bg-black">
+                  <img
+                    src="/tampilan-nto/tunggu-sebentar.gif"
+                    alt="Menunggu Tutor Menyalakan Kamera atau Share Screen"
+                    className="w-full h-full object-contain"
+                  />
+                  <div className="absolute bottom-4 left-1/2 -translate-x-1/2 bg-[#1B1D22]/90 backdrop-blur-md border border-white/15 px-4 py-2.5 rounded-2xl shadow-2xl flex flex-wrap items-center justify-center gap-3 max-w-[92%]">
+                    <span className="text-xs text-slate-300 font-medium text-center">
+                      Siswa melihat layar tunggu. Nyalakan kamera atau share screen untuk menggantinya.
+                    </span>
+                    <div className="flex gap-2">
+                      <Button
+                        size="sm"
+                        onClick={toggleCamera}
+                        className="bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-xl text-xs h-8"
+                      >
+                        <Video className="w-3.5 h-3.5 mr-1.5" /> Nyalakan Kamera
+                      </Button>
+                      <Button
+                        size="sm"
+                        onClick={toggleScreenShare}
+                        className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl text-xs h-8"
+                      >
+                        <MonitorUp className="w-3.5 h-3.5 mr-1.5" /> Share Screen
+                      </Button>
+                    </div>
+                  </div>
                 </div>
-                <h2 className="text-2xl font-black text-slate-800 mb-2">Panggung Virtual Anda</h2>
-                <p className="text-slate-500 font-medium max-w-sm">
-                  Aktifkan Kamera atau Share Screen di panel bawah untuk mulai membagikan materi ke siswa.
-                </p>
-                
-                <div className="mt-8 flex gap-3">
-                  <Button onClick={toggleCamera} className="bg-blue-600 hover:bg-blue-700 text-white font-bold h-12 rounded-xl gap-2 shadow-md">
-                    <Video className="w-5 h-5" /> Buka Kamera
-                  </Button>
-                </div>
-              </div>
-            )}
-
-          </div>
-
-          {/* Bottom Control Bar */}
-          <div className="h-20 bg-white border-t border-slate-200 flex items-center justify-between px-6 shrink-0 relative z-30 shadow-[0_-4px_20px_rgba(0,0,0,0.02)]">
-            
-            {/* Left: Info */}
-            <div className="flex items-center gap-2 hidden md:flex">
-               <div className="w-10 h-10 bg-indigo-50 rounded-lg flex items-center justify-center text-indigo-600">
-                 <MonitorPlay className="w-5 h-5" />
-               </div>
-               <div>
-                 <p className="text-sm font-bold text-slate-800">Sesi Aktif</p>
-                 <p className="text-xs text-slate-500">Rekaman Otomatis</p>
-               </div>
+              )}
             </div>
-
-            {/* Center: AV Controls */}
-            <div className="flex items-center gap-3 absolute left-1/2 -translate-x-1/2">
-              <button 
-                onClick={toggleMic}
-                className={cn(
-                  "w-12 h-12 rounded-xl flex items-center justify-center transition-all shadow-sm border",
-                  isMicOn 
-                    ? "bg-white border-slate-200 text-slate-700 hover:bg-slate-50" 
-                    : "bg-red-50 border-red-200 text-red-500 hover:bg-red-100"
-                )}
-                title={isMicOn ? "Matikan Mic" : "Nyalakan Mic"}
-              >
-                {isMicOn ? <Mic className="w-5 h-5" /> : <MicOff className="w-5 h-5" />}
-              </button>
-              
-              <button 
-                onClick={toggleCamera}
-                className={cn(
-                  "w-12 h-12 rounded-xl flex items-center justify-center transition-all shadow-sm border",
-                  isCameraOn 
-                    ? "bg-white border-slate-200 text-slate-700 hover:bg-slate-50" 
-                    : "bg-red-50 border-red-200 text-red-500 hover:bg-red-100"
-                )}
-                title={isCameraOn ? "Matikan Kamera" : "Nyalakan Kamera"}
-              >
-                {isCameraOn ? <Video className="w-5 h-5" /> : <VideoOff className="w-5 h-5" />}
-              </button>
-
-              <div className="w-px h-8 bg-slate-200 mx-1"></div>
-
-              <button 
-                onClick={toggleScreenShare}
-                className={cn(
-                  "h-12 px-4 rounded-xl flex items-center gap-2 font-bold transition-all shadow-sm border",
-                  isScreenSharing 
-                    ? "bg-blue-600 border-blue-700 text-white hover:bg-blue-700 shadow-blue-500/20" 
-                    : "bg-white border-slate-200 text-slate-700 hover:bg-slate-50"
-                )}
-              >
-                <MonitorUp className="w-5 h-5" />
-                <span className="hidden sm:inline">{isScreenSharing ? "Berhenti Share" : "Share Screen"}</span>
-              </button>
-            </div>
-
-            {/* Right: Tools */}
-            <div className="flex gap-2">
-              <button 
-                onClick={() => { setShowManageStudents(!showManageStudents); setShowSettings(false); }}
-                className="h-10 px-3 rounded-lg font-bold flex items-center gap-2 transition-all bg-white hover:bg-slate-50 text-slate-600 border border-slate-200 shadow-sm text-sm"
-              >
-                <Users className="w-4 h-4 text-blue-500" />
-                <span className="hidden lg:inline">Kelola Siswa ({onlineUsers.length})</span>
-              </button>
-              <button 
-                onClick={() => { setShowSettings(!showSettings); setShowManageStudents(false); }}
-                className="w-10 h-10 rounded-lg flex items-center justify-center transition-all bg-white hover:bg-slate-50 text-slate-600 border border-slate-200 shadow-sm"
-              >
-                <Settings className="w-4 h-4 text-slate-500" />
-              </button>
-            </div>
-          </div>
+          )}
         </main>
 
-        {/* Right Sidebar (Chat & Activities) */}
-        <aside className="w-80 bg-white border border-slate-200 rounded-2xl shadow-sm hidden lg:flex flex-col relative z-20 overflow-hidden">
-          <div className="p-4 border-b border-slate-100 bg-slate-50/50">
-             <h3 className="font-bold text-slate-800 flex items-center gap-2 text-sm">
-               <MessageSquare className="w-4 h-4 text-blue-500" /> Diskusi & Aktivitas
-             </h3>
-          </div>
-          
-          <div className="flex-1 p-4 flex flex-col items-center justify-center text-center overflow-y-auto">
-             {messages.length === 0 ? (
-               <div className="flex flex-col items-center opacity-50">
-                 <div className="w-16 h-16 bg-blue-50 rounded-full flex items-center justify-center mb-4 border border-blue-100">
-                   <MessageSquare className="w-8 h-8 text-blue-400" />
-                 </div>
-                 <p className="text-sm font-medium text-slate-500">Belum ada obrolan.</p>
-               </div>
-             ) : (
-               <div className="w-full h-full flex flex-col gap-3 justify-end items-start text-left">
-                 {messages.map((msg) => (
-                   <div key={msg.id} className={cn("max-w-[85%] p-3 rounded-2xl text-sm", msg.isHost ? "bg-blue-100 text-blue-900 self-end rounded-br-sm" : "bg-slate-100 text-slate-800 self-start rounded-bl-sm")}>
-                     <div className="flex justify-between items-end gap-2 mb-1">
-                       <span className="font-bold text-xs">{msg.sender}</span>
-                       <span className="text-[10px] opacity-60">{msg.time}</span>
-                     </div>
-                     <p>{msg.text}</p>
-                   </div>
-                 ))}
-               </div>
-             )}
-          </div>
-
-          {/* Quick Actions (Poll, Activity) */}
-          <div className="px-4 pb-2 shrink-0 flex flex-col gap-2">
-            {raisedHands.length > 0 && (
-              <div className="bg-amber-50 border border-amber-200 p-3 rounded-xl text-left text-xs mb-2">
-                <p className="font-bold text-amber-800 mb-1">Antrean Bertanya ({raisedHands.length}):</p>
-                {raisedHands.map((h, i) => (
-                  <div key={i} className="flex justify-between items-center bg-white px-2 py-1.5 rounded shadow-sm mb-1">
-                    <span className="font-bold text-slate-700 truncate mr-2">{h.studentName}</span>
-                    <button 
-                      onClick={() => {
-                        channelRef.current?.send({ type: 'broadcast', event: 'accept_hand_raise', payload: { id: h.id } });
-                        setRaisedHands(prev => prev.filter(r => r.id !== h.id));
-                      }}
-                      className="bg-amber-500 hover:bg-amber-600 text-white px-2 py-1 rounded text-[10px] font-bold shrink-0"
-                    >
-                      Panggil
-                    </button>
-                  </div>
-                ))}
-              </div>
-            )}
-            {Object.keys(pollResults).length > 0 && (
-              <div className="bg-indigo-50 border border-indigo-100 p-3 rounded-xl text-left text-xs mb-2">
-                <p className="font-bold text-indigo-800 mb-1">Hasil Polling Terakhir:</p>
-                {pollForm.options.map((opt, idx) => {
-                  if (!opt.trim()) return null;
-                  const count = pollResults[idx] || 0;
-                  return (
-                    <div key={idx} className="flex justify-between items-center bg-white px-2 py-1 rounded shadow-sm mb-1">
-                      <span className="truncate flex-1 pr-2">{opt}</span>
-                      <span className="font-bold text-indigo-600 bg-indigo-100 px-1.5 py-0.5 rounded">{count}</span>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-            <Button onClick={() => setShowPollModal(true)} variant="secondary" className="w-full h-8 text-xs font-bold gap-2 text-indigo-600 border border-indigo-200 hover:bg-indigo-50">
-              <MonitorPlay className="w-3 h-3" /> Buat Aktivitas / Polling
-            </Button>
-          </div>
-
-          {/* Chat Input */}
-          <form onSubmit={handleSendChat} className="p-4 border-t border-slate-100 bg-white shrink-0">
-            <div className="relative flex items-center gap-2">
-              <input 
-                type="text" 
-                value={chatInput}
-                onChange={e => setChatInput(e.target.value)}
-                placeholder="Kirim pesan ke kelas..." 
-                className="w-full bg-slate-50 border border-slate-200 rounded-xl py-2 pl-3 pr-2 text-sm text-slate-700 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500 transition-shadow"
-              />
-              <button type="submit" disabled={!chatInput.trim()} className="bg-blue-600 hover:bg-blue-700 text-white rounded-lg px-3 py-2 text-sm font-bold disabled:opacity-50 transition-colors">
-                Kirim
+        {/* Toggleable Zoom-Style Right Drawer */}
+        {activePanel && (
+          <aside className="fixed sm:static inset-y-14 right-0 w-full sm:w-88 md:w-96 bg-[#1B1D22] border-l border-white/10 flex flex-col shrink-0 z-30 shadow-2xl animate-in slide-in-from-right-4 duration-200">
+            {/* Drawer Header */}
+            <div className="h-12 px-4 border-b border-white/10 flex items-center justify-between bg-[#22252C]">
+              <h3 className="font-bold text-sm text-white flex items-center gap-2">
+                {activePanel === "chat" && (
+                  <>
+                    <MessageSquare className="w-4 h-4 text-blue-400" /> Live Chat
+                  </>
+                )}
+                {activePanel === "qa" && (
+                  <>
+                    <HelpCircle className="w-4 h-4 text-indigo-400" /> Tanya Tutor ({qaList.length})
+                  </>
+                )}
+                {activePanel === "activities" && (
+                  <>
+                    <Sparkles className="w-4 h-4 text-amber-400" /> Aktivitas Kelas
+                  </>
+                )}
+                {activePanel === "participants" && (
+                  <>
+                    <Users className="w-4 h-4 text-emerald-400" /> Peserta & Panggung ({onlineUsers.length})
+                  </>
+                )}
+              </h3>
+              <button
+                onClick={() => setActivePanel(null)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/10 transition-colors"
+              >
+                <X className="w-4 h-4" />
               </button>
             </div>
-          </form>
-        </aside>
-      </div>
 
-      {/* Modals Overlay for Settings/Students */}
-      {(showManageStudents || showSettings || showPollModal) && (
-        <div className="absolute inset-0 bg-slate-900/40 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-md overflow-hidden relative animate-in fade-in zoom-in duration-200">
-            <button onClick={() => {setShowManageStudents(false); setShowSettings(false); setShowPollModal(false);}} className="absolute top-4 right-4 w-8 h-8 bg-slate-100 rounded-full flex items-center justify-center hover:bg-slate-200 text-slate-600">
-              <X className="w-4 h-4" />
-            </button>
-            
-            <div className="p-6">
-              <h2 className="text-xl font-black text-slate-800 mb-6 flex items-center gap-2">
-                {showManageStudents && <><Users className="w-5 h-5 text-blue-500" /> Kelola Siswa</>}
-                {showSettings && <><Settings className="w-5 h-5 text-slate-500" /> Pengaturan A/V</>}
-                {showPollModal && <><MonitorPlay className="w-5 h-5 text-indigo-500" /> Buat Aktivitas/Polling</>}
-              </h2>
+            {/* CHAT TAB */}
+            {activePanel === "chat" && (
+              <>
+                <div className="flex-1 p-4 overflow-y-auto space-y-3 select-text">
+                  {messages.length === 0 ? (
+                    <div className="h-full flex flex-col items-center justify-center text-center text-slate-500 py-10">
+                      <MessageSquare className="w-10 h-10 mb-2 opacity-30" />
+                      <p className="text-sm font-medium">Belum ada pesan di ruang kelas.</p>
+                    </div>
+                  ) : (
+                    messages.map((msg) => (
+                      <div
+                        key={msg.id}
+                        className={cn(
+                          "max-w-[88%] p-3 rounded-2xl text-sm",
+                          msg.isHost
+                            ? "bg-blue-600 text-white ml-auto rounded-br-sm"
+                            : "bg-white/10 text-slate-100 mr-auto rounded-bl-sm"
+                        )}
+                      >
+                        <div className="flex justify-between items-center gap-3 mb-1">
+                          <span className="font-bold text-[11px] opacity-90">
+                            {msg.sender} {msg.isHost && "👑"}
+                          </span>
+                          <span className="text-[10px] opacity-60">{msg.time}</span>
+                        </div>
+                        <p className="break-words">{msg.text}</p>
+                      </div>
+                    ))
+                  )}
+                  <div ref={chatEndRef} />
+                </div>
+                <form
+                  onSubmit={handleSendChat}
+                  className="p-3 border-t border-white/10 bg-[#22252C] flex items-center gap-2"
+                >
+                  <input
+                    type="text"
+                    value={chatInput}
+                    onChange={(e) => setChatInput(e.target.value)}
+                    placeholder="Kirim pesan ke semua peserta..."
+                    className="flex-1 bg-[#121418] border border-white/15 rounded-xl px-3 py-2 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-blue-500"
+                  />
+                  <Button
+                    type="submit"
+                    size="sm"
+                    disabled={!chatInput.trim()}
+                    className="bg-blue-600 hover:bg-blue-700 text-white rounded-xl h-9 px-3"
+                  >
+                    <Send className="w-4 h-4" />
+                  </Button>
+                </form>
+              </>
+            )}
 
-              {showPollModal && (
-                <form onSubmit={handlePushPoll} className="space-y-4">
-                  <div>
-                    <label className="text-sm font-bold text-slate-700 block mb-2">Pertanyaan / Instruksi</label>
-                    <textarea 
-                      value={pollForm.question}
-                      onChange={e => setPollForm({...pollForm, question: e.target.value})}
-                      placeholder="Ketik pertanyaan untuk siswa..."
-                      className="w-full p-3 border border-slate-200 rounded-xl bg-slate-50 text-sm focus:ring-2 focus:ring-indigo-500 min-h-[80px]"
-                    />
+            {/* TANYA TUTOR (Q&A) TAB */}
+            {activePanel === "qa" && (
+              <div className="flex-1 p-4 overflow-y-auto space-y-3 select-text">
+                {qaList.length === 0 ? (
+                  <div className="h-full flex flex-col items-center justify-center text-center text-slate-500 py-10">
+                    <HelpCircle className="w-10 h-10 mb-2 opacity-30" />
+                    <p className="text-sm font-medium">Belum ada pertanyaan dari siswa.</p>
                   </div>
-                  <div>
-                    <label className="text-sm font-bold text-slate-700 block mb-2">Pilihan Jawaban</label>
-                    <div className="space-y-2 mb-2">
+                ) : (
+                  qaList.map((q) => (
+                    <div
+                      key={q.id}
+                      className={cn(
+                        "p-3.5 rounded-2xl border transition-all",
+                        q.is_answered
+                          ? "bg-white/5 border-white/10 opacity-70"
+                          : "bg-indigo-950/50 border-indigo-500/40"
+                      )}
+                    >
+                      <div className="flex justify-between items-center mb-1.5">
+                        <span className="text-xs font-bold text-indigo-300">
+                          {q.profiles?.full_name || "Anonim"}
+                        </span>
+                        <span className="text-[10px] text-slate-400">
+                          {new Date(q.created_at).toLocaleTimeString("id-ID", {
+                            hour: "2-digit",
+                            minute: "2-digit",
+                          })}
+                        </span>
+                      </div>
+                      <p className="text-sm text-white mb-3 break-words">{q.question}</p>
+                      <Button
+                        size="sm"
+                        onClick={() => handleMarkQaAnswered(q.id, q.is_answered)}
+                        className={cn(
+                          "w-full h-8 text-xs font-bold rounded-xl",
+                          q.is_answered
+                            ? "bg-white/10 hover:bg-white/15 text-slate-300"
+                            : "bg-indigo-600 hover:bg-indigo-700 text-white"
+                        )}
+                      >
+                        {q.is_answered ? "Tandai Belum Terjawab" : "Tandai Sudah Terjawab"}
+                      </Button>
+                    </div>
+                  ))
+                )}
+              </div>
+            )}
+
+            {/* AKTIVITAS & POLLING TAB */}
+            {activePanel === "activities" && (
+              <div className="flex-1 p-4 overflow-y-auto space-y-5 select-text">
+                {/* Live Poll Creator */}
+                <div className="bg-[#22252C] border border-white/10 rounded-2xl p-4 space-y-3">
+                  <h4 className="text-xs font-black uppercase tracking-wider text-amber-400">
+                    Kirim Polling Cepat
+                  </h4>
+                  <form onSubmit={handlePushPoll} className="space-y-2.5">
+                    <textarea
+                      value={pollForm.question}
+                      onChange={(e) =>
+                        setPollForm({ ...pollForm, question: e.target.value })
+                      }
+                      placeholder="Pertanyaan polling cepat..."
+                      className="w-full p-2.5 rounded-xl bg-[#121418] border border-white/15 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-blue-500 min-h-[64px]"
+                    />
+                    <div className="space-y-1.5">
                       {pollForm.options.map((opt, idx) => (
-                        <input 
+                        <input
                           key={idx}
                           type="text"
                           value={opt}
-                          onChange={e => {
-                            const newOpts = [...pollForm.options];
-                            newOpts[idx] = e.target.value;
-                            setPollForm({...pollForm, options: newOpts});
+                          onChange={(e) => {
+                            const next = [...pollForm.options];
+                            next[idx] = e.target.value;
+                            setPollForm({ ...pollForm, options: next });
                           }}
                           placeholder={`Pilihan ${idx + 1}`}
-                          className="w-full p-3 border border-slate-200 rounded-xl bg-slate-50 text-sm focus:ring-2 focus:ring-indigo-500"
+                          className="w-full px-3 py-2 rounded-xl bg-[#121418] border border-white/15 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-blue-500"
                         />
                       ))}
                     </div>
-                    <button 
-                      type="button" 
-                      onClick={() => setPollForm({...pollForm, options: [...pollForm.options, ""]})}
-                      className="text-xs font-bold text-indigo-600 hover:text-indigo-700"
-                    >
-                      + Tambah Pilihan
-                    </button>
-                  </div>
-                  <Button type="submit" className="w-full bg-indigo-600 hover:bg-indigo-700 text-white font-bold h-12 rounded-xl mt-4">
-                    Kirim Sekarang
-                  </Button>
-                </form>
-              )}
+                    <div className="flex items-center justify-between pt-1">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setPollForm({ ...pollForm, options: [...pollForm.options, ""] })
+                        }
+                        className="text-xs font-bold text-blue-400 hover:text-blue-300 flex items-center gap-1"
+                      >
+                        <Plus className="w-3.5 h-3.5" /> Tambah Pilihan
+                      </button>
+                      <Button
+                        type="submit"
+                        size="sm"
+                        className="bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs rounded-xl h-8"
+                      >
+                        Kirim Polling
+                      </Button>
+                    </div>
+                  </form>
 
-              {showManageStudents && (
-                <div className="space-y-4">
-                  {onlineUsers.length === 0 ? (
-                    <p className="text-sm text-slate-500 text-center py-4">Belum ada siswa yang bergabung secara interaktif.</p>
-                  ) : (
-                    <div className="space-y-2">
-                      <p className="text-sm font-bold text-slate-600">{onlineUsers.length} Siswa Hadir</p>
-                      {onlineUsers.map((u: any, idx) => (
-                        <div key={idx} className="flex items-center justify-between p-3 bg-slate-50 border border-slate-200 rounded-xl">
-                          <div className="flex items-center gap-3">
-                            <div className="w-8 h-8 bg-blue-100 rounded-full flex items-center justify-center text-blue-600">
-                              <UserCircle2 className="w-5 h-5" />
-                            </div>
-                            <span className="font-bold text-sm text-slate-700">{u.name}</span>
-                          </div>
-                          <span className="text-[10px] bg-emerald-100 text-emerald-700 font-bold px-2 py-1 rounded-full">Hadir</span>
+                  {activePollMeta && (
+                    <div className="pt-3 border-t border-white/10 space-y-1.5">
+                      <p className="text-[11px] font-bold text-slate-300">
+                        Hasil: {activePollMeta.question}
+                      </p>
+                      {activePollMeta.options.map((opt, idx) => (
+                        <div
+                          key={idx}
+                          className="flex justify-between items-center text-xs bg-[#121418] px-2.5 py-1.5 rounded-lg"
+                        >
+                          <span className="truncate pr-2 text-slate-200">{opt}</span>
+                          <span className="font-bold text-amber-400">
+                            {pollResults[idx] || 0} suara
+                          </span>
                         </div>
                       ))}
                     </div>
                   )}
                 </div>
-              )}
 
-              {showSettings && (
-                <div className="space-y-6">
-                  <div>
-                    <label className="text-sm font-bold text-slate-700 block mb-2">Pilih Kamera</label>
-                    <select className="w-full p-3 border border-slate-200 rounded-xl bg-slate-50 text-sm">
-                      <option>Kamera Default Sistem</option>
-                    </select>
+                {/* Session Activities List */}
+                <div className="space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <h4 className="text-xs font-black uppercase tracking-wider text-slate-400">
+                      Paket Aktivitas Sesi ({cbtPackages.length})
+                    </h4>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        window.open(`/tutor/schedules/${resolvedParams.id}`, "_blank")
+                      }
+                      className="text-[11px] font-bold text-blue-400 hover:text-blue-300 flex items-center gap-1"
+                    >
+                      Kelola di Workspace <ExternalLink className="w-3 h-3" />
+                    </button>
                   </div>
-                  <div>
-                    <label className="text-sm font-bold text-slate-700 block mb-2">Efek Wajah / Avatar AR</label>
-                    <select className="w-full p-3 border border-slate-200 rounded-xl bg-slate-50 text-sm">
-                      <option>Tanpa Efek (Normal)</option>
-                      <option>VTuber Anime Model</option>
-                      <option>Filter Kucing Lucu</option>
-                      <option>Latar Belakang Kabur</option>
-                    </select>
-                    <p className="text-xs text-indigo-500 mt-2 font-medium flex items-center gap-1">
-                      <Sparkles className="w-3 h-3" /> Fitur Avatar didukung oleh MediaPipe
-                    </p>
-                  </div>
+
+                  {cbtPackages.length === 0 ? (
+                    <div className="p-4 rounded-2xl bg-white/5 border border-white/10 text-center text-xs text-slate-400">
+                      Belum ada paket CBT / aktivitas di jadwal ini.
+                    </div>
+                  ) : (
+                    cbtPackages.map((pkg) => (
+                      <div
+                        key={pkg.id}
+                        className="p-3 rounded-2xl bg-[#22252C] border border-white/10 space-y-2"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <p className="text-xs font-bold text-white line-clamp-2">
+                            {pkg.title}
+                          </p>
+                          <span
+                            className={cn(
+                              "text-[10px] font-black uppercase px-2 py-0.5 rounded-full shrink-0",
+                              pkg.status === "active"
+                                ? "bg-emerald-500/20 text-emerald-400"
+                                : "bg-white/10 text-slate-400"
+                            )}
+                          >
+                            {pkg.status}
+                          </span>
+                        </div>
+                        {pkg.status === "active" && (
+                          <Button
+                            size="sm"
+                            onClick={() => {
+                              channelRef.current?.send({
+                                type: "broadcast",
+                                event: "activity_alert",
+                                payload: { title: pkg.title, id: pkg.id },
+                              });
+                              toast.success("Notifikasi aktivitas dikirim ke siswa!");
+                            }}
+                            className="w-full h-7 text-[11px] font-bold bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg"
+                          >
+                            <Bell className="w-3 h-3 mr-1.5" /> Ingatkan Siswa Kerjakan
+                          </Button>
+                        )}
+                      </div>
+                    ))
+                  )}
                 </div>
-              )}
+              </div>
+            )}
+
+            {/* PESERTA & PANGGUNG TAB */}
+            {activePanel === "participants" && (
+              <div className="flex-1 p-4 overflow-y-auto space-y-4 select-text">
+                {raisedHands.length > 0 && (
+                  <div className="bg-amber-500/10 border border-amber-500/30 rounded-2xl p-3 space-y-2">
+                    <p className="text-xs font-black text-amber-300 flex items-center gap-1.5">
+                      <Hand className="w-3.5 h-3.5" /> Permintaan Naik Panggung ({raisedHands.length})
+                    </p>
+                    {raisedHands.map((h) => (
+                      <div
+                        key={h.id}
+                        className="flex items-center justify-between gap-2 bg-[#121418] p-2.5 rounded-xl"
+                      >
+                        <span className="text-xs font-bold text-white truncate">
+                          {h.studentName}
+                        </span>
+                        <div className="flex gap-1.5 shrink-0">
+                          <button
+                            onClick={() => handleAcceptStage(h)}
+                            className="bg-emerald-500 hover:bg-emerald-600 text-slate-950 px-2.5 py-1 rounded-lg text-[11px] font-black"
+                          >
+                            Naikkan
+                          </button>
+                          <button
+                            onClick={() =>
+                              setRaisedHands((prev) => prev.filter((r) => r.id !== h.id))
+                            }
+                            className="bg-white/10 hover:bg-white/20 text-slate-300 px-2 py-1 rounded-lg text-[11px] font-bold"
+                          >
+                            Tolak
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {onStageStudents.length > 0 && (
+                  <div className="bg-emerald-500/10 border border-emerald-500/30 rounded-2xl p-3 space-y-2">
+                    <p className="text-xs font-black text-emerald-300">
+                      Sedang di Panggung ({onStageStudents.length})
+                    </p>
+                    {onStageStudents.map((s) => (
+                      <div
+                        key={s.id}
+                        className="flex items-center justify-between gap-2 bg-[#121418] p-2.5 rounded-xl"
+                      >
+                        <span className="text-xs font-bold text-white truncate">
+                          {s.studentName}
+                        </span>
+                        <button
+                          onClick={() => handleRemoveFromStage(s.id)}
+                          className="bg-red-500/20 hover:bg-red-500/30 text-red-300 px-2.5 py-1 rounded-lg text-[11px] font-bold shrink-0"
+                        >
+                          Turunkan
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                <div className="space-y-2">
+                  <p className="text-xs font-black uppercase tracking-wider text-slate-400">
+                    Siswa Hadir Online ({onlineUsers.length})
+                  </p>
+                  {onlineUsers.length === 0 ? (
+                    <div className="p-6 text-center bg-white/5 rounded-2xl text-xs text-slate-400">
+                      Belum ada siswa yang masuk ke room online.
+                    </div>
+                  ) : (
+                    onlineUsers.map((u, idx) => (
+                      <div
+                        key={u.user_id || idx}
+                        className="flex items-center justify-between p-2.5 bg-white/5 border border-white/10 rounded-xl"
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <div className="w-8 h-8 rounded-full bg-blue-500/20 text-blue-300 flex items-center justify-center shrink-0">
+                            <UserCircle2 className="w-5 h-5" />
+                          </div>
+                          <span className="text-xs font-bold text-slate-100 truncate">
+                            {u.name}
+                          </span>
+                        </div>
+                        <span className="text-[10px] font-bold bg-emerald-500/20 text-emerald-400 px-2 py-0.5 rounded-full">
+                          Online
+                        </span>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+            )}
+          </aside>
+        )}
+      </div>
+
+      {/* Zoom-Style Bottom Control Bar */}
+      <footer className="h-20 bg-[#1B1D22] border-t border-white/10 px-3 sm:px-6 flex items-center justify-between gap-2 shrink-0 z-30">
+        <div className="flex items-center gap-1.5 sm:gap-2.5 overflow-x-auto no-scrollbar py-1">
+          {/* Mic */}
+          <button
+            onClick={toggleMic}
+            disabled={sessionState !== "live"}
+            className={cn(
+              "flex flex-col items-center justify-center min-w-[60px] sm:min-w-[68px] h-14 px-2 rounded-xl transition-all",
+              sessionState !== "live" && "opacity-40 cursor-not-allowed",
+              isMicOn
+                ? "bg-white/10 hover:bg-white/15 text-white"
+                : "bg-red-500/20 hover:bg-red-500/30 text-red-400"
+            )}
+          >
+            {isMicOn ? <Mic className="w-5 h-5" /> : <MicOff className="w-5 h-5" />}
+            <span className="text-[10px] font-bold mt-1">
+              {isMicOn ? "Mic On" : "Mute"}
+            </span>
+          </button>
+
+          {/* Camera */}
+          <button
+            onClick={toggleCamera}
+            disabled={sessionState !== "live"}
+            className={cn(
+              "flex flex-col items-center justify-center min-w-[60px] sm:min-w-[68px] h-14 px-2 rounded-xl transition-all",
+              sessionState !== "live" && "opacity-40 cursor-not-allowed",
+              isCameraOn
+                ? "bg-white/10 hover:bg-white/15 text-white"
+                : "bg-red-500/20 hover:bg-red-500/30 text-red-400"
+            )}
+          >
+            {isCameraOn ? <Video className="w-5 h-5" /> : <VideoOff className="w-5 h-5" />}
+            <span className="text-[10px] font-bold mt-1">
+              {isCameraOn ? "Kamera On" : "Start Cam"}
+            </span>
+          </button>
+
+          {/* Share Screen */}
+          <button
+            onClick={toggleScreenShare}
+            disabled={sessionState !== "live"}
+            className={cn(
+              "flex flex-col items-center justify-center min-w-[72px] sm:min-w-[82px] h-14 px-2 rounded-xl transition-all",
+              sessionState !== "live" && "opacity-40 cursor-not-allowed",
+              isScreenSharing
+                ? "bg-emerald-500 text-slate-950 shadow-lg shadow-emerald-500/25"
+                : "bg-white/10 hover:bg-white/15 text-emerald-400"
+            )}
+          >
+            <MonitorUp className="w-5 h-5" />
+            <span className="text-[10px] font-bold mt-1 whitespace-nowrap">
+              {isScreenSharing ? "Stop Share" : "Share Screen"}
+            </span>
+          </button>
+
+          <div className="w-px h-8 bg-white/10 mx-0.5 shrink-0" />
+
+          {/* Pause / Resume */}
+          <button
+            onClick={handleTogglePause}
+            disabled={sessionState === "ended"}
+            className={cn(
+              "flex flex-col items-center justify-center min-w-[64px] sm:min-w-[76px] h-14 px-2 rounded-xl transition-all",
+              sessionState === "ended" && "opacity-40 cursor-not-allowed",
+              sessionState === "paused"
+                ? "bg-amber-500 text-slate-950 shadow-lg shadow-amber-500/25"
+                : "bg-white/10 hover:bg-white/15 text-amber-300"
+            )}
+          >
+            {sessionState === "paused" ? (
+              <PlayCircle className="w-5 h-5" />
+            ) : (
+              <PauseCircle className="w-5 h-5" />
+            )}
+            <span className="text-[10px] font-bold mt-1 whitespace-nowrap">
+              {sessionState === "paused" ? "Lanjutkan" : "Jeda Sesi"}
+            </span>
+          </button>
+
+          {/* Live Chat */}
+          <button
+            onClick={() => togglePanel("chat")}
+            className={cn(
+              "relative flex flex-col items-center justify-center min-w-[62px] sm:min-w-[72px] h-14 px-2 rounded-xl transition-all",
+              activePanel === "chat"
+                ? "bg-blue-600 text-white"
+                : "bg-white/10 hover:bg-white/15 text-slate-200"
+            )}
+          >
+            <MessageSquare className="w-5 h-5" />
+            <span className="text-[10px] font-bold mt-1">Live Chat</span>
+            {unreadChat > 0 && (
+              <span className="absolute top-1.5 right-2 bg-red-500 text-white text-[9px] font-black min-w-[16px] h-4 px-1 rounded-full flex items-center justify-center">
+                {unreadChat}
+              </span>
+            )}
+          </button>
+
+          {/* Tanya Tutor */}
+          <button
+            onClick={() => togglePanel("qa")}
+            className={cn(
+              "relative flex flex-col items-center justify-center min-w-[66px] sm:min-w-[76px] h-14 px-2 rounded-xl transition-all",
+              activePanel === "qa"
+                ? "bg-indigo-600 text-white"
+                : "bg-white/10 hover:bg-white/15 text-slate-200"
+            )}
+          >
+            <HelpCircle className="w-5 h-5" />
+            <span className="text-[10px] font-bold mt-1 whitespace-nowrap">Tanya Tutor</span>
+            {unansweredQaCount > 0 && (
+              <span className="absolute top-1.5 right-2 bg-amber-500 text-slate-950 text-[9px] font-black min-w-[16px] h-4 px-1 rounded-full flex items-center justify-center">
+                {unansweredQaCount}
+              </span>
+            )}
+          </button>
+
+          {/* Aktivitas */}
+          <button
+            onClick={() => togglePanel("activities")}
+            className={cn(
+              "flex flex-col items-center justify-center min-w-[62px] sm:min-w-[72px] h-14 px-2 rounded-xl transition-all",
+              activePanel === "activities"
+                ? "bg-amber-500 text-slate-950"
+                : "bg-white/10 hover:bg-white/15 text-slate-200"
+            )}
+          >
+            <Sparkles className="w-5 h-5" />
+            <span className="text-[10px] font-bold mt-1">Aktivitas</span>
+          </button>
+
+          {/* Peserta & Panggung */}
+          <button
+            onClick={() => togglePanel("participants")}
+            className={cn(
+              "relative flex flex-col items-center justify-center min-w-[62px] sm:min-w-[72px] h-14 px-2 rounded-xl transition-all",
+              activePanel === "participants"
+                ? "bg-emerald-600 text-white"
+                : "bg-white/10 hover:bg-white/15 text-slate-200"
+            )}
+          >
+            <Users className="w-5 h-5" />
+            <span className="text-[10px] font-bold mt-1">
+              Peserta ({onlineUsers.length})
+            </span>
+            {totalNotifications > 0 && (
+              <span className="absolute top-1.5 right-2 bg-amber-400 text-slate-950 text-[9px] font-black min-w-[16px] h-4 px-1 rounded-full flex items-center justify-center animate-bounce">
+                {totalNotifications}
+              </span>
+            )}
+          </button>
+        </div>
+
+        {/* End Class Button */}
+        <Button
+          onClick={() => {
+            if (sessionState === "ended") {
+              router.push(`/tutor/schedules/${resolvedParams.id}`);
+            } else {
+              setShowEndConfirm(true);
+            }
+          }}
+          className="bg-red-600 hover:bg-red-700 text-white font-black h-11 px-3 sm:px-5 rounded-xl shrink-0 shadow-lg shadow-red-600/20 flex items-center gap-2"
+        >
+          <PhoneOff className="w-4 h-4" />
+          <span className="hidden sm:inline">
+            {sessionState === "ended" ? "Keluar Room" : "Akhiri Kelas"}
+          </span>
+        </Button>
+      </footer>
+
+      {/* End Class Confirmation Modal */}
+      {showEndConfirm && (
+        <div className="fixed inset-0 z-[200] bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-[#1E2028] border border-white/15 rounded-3xl p-6 w-full max-w-md shadow-2xl space-y-5">
+            <div className="flex items-center gap-3">
+              <div className="w-12 h-12 rounded-2xl bg-red-500/20 text-red-400 flex items-center justify-center shrink-0">
+                <PhoneOff className="w-6 h-6" />
+              </div>
+              <div>
+                <h3 className="text-lg font-black text-white">Akhiri Sesi Kelas?</h3>
+                <p className="text-xs text-slate-400">
+                  Kamera & share screen akan dimatikan. Layar semua siswa akan menampilkan animasi Kelas Selesai dan memunculkan pop-up rating sesi.
+                </p>
+              </div>
+            </div>
+            <div className="flex gap-2 justify-end">
+              <Button
+                variant="secondary"
+                onClick={() => setShowEndConfirm(false)}
+                className="bg-white/10 hover:bg-white/20 text-white border-none rounded-xl font-bold"
+              >
+                Batal
+              </Button>
+              <Button
+                onClick={handleEndClass}
+                className="bg-red-600 hover:bg-red-700 text-white rounded-xl font-black"
+              >
+                Ya, Akhiri Kelas
+              </Button>
             </div>
           </div>
         </div>
@@ -578,43 +1240,53 @@ function TutorOnlineClassStageInner({ params }: { params: Promise<{ id: string }
   );
 }
 
-export default function TutorOnlineClassStage({ params }: { params: Promise<{ id: string }> }) {
+export default function TutorOnlineClassStage({
+  params,
+}: {
+  params: Promise<{ id: string }>;
+}) {
   const resolvedParams = use(params);
-  const { user } = useAuth();
+  const { user, profile } = useAuth();
   const [token, setToken] = useState("");
   const [wsUrl, setWsUrl] = useState("");
 
   useEffect(() => {
     if (!resolvedParams.id || !user) return;
-    fetch('/api/livekit/token', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+    fetch("/api/livekit/token", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-         roomName: `room_${resolvedParams.id}`,
-         participantName: (user as any)?.user_metadata?.full_name || 'Tutor',
-         participantId: user?.id,
-         isTutor: true
+        roomName: `room_${resolvedParams.id}`,
+        participantName:
+          profile?.full_name || (user as any)?.user_metadata?.full_name || "Tutor",
+        participantId: user?.id,
+        isTutor: true,
+      }),
+    })
+      .then((r) => r.json())
+      .then((d) => {
+        if (d.token && d.wsUrl) {
+          setToken(d.token);
+          setWsUrl(d.wsUrl);
+        } else {
+          toast.error(d.error || "Gagal mendapatkan token kelas");
+        }
       })
-    }).then(r => r.json()).then(d => {
-       if (d.token && d.wsUrl) {
-         setToken(d.token);
-         setWsUrl(d.wsUrl);
-       } else {
-         toast.error(d.error || "Gagal mendapatkan token kelas");
-       }
-    }).catch(err => {
-       toast.error("Terjadi kesalahan sistem saat menghubungi server");
-    });
-  }, [resolvedParams.id, user]);
+      .catch(() => {
+        toast.error("Terjadi kesalahan sistem saat menghubungi server");
+      });
+  }, [resolvedParams.id, user, profile?.full_name]);
 
-  if (!token || !wsUrl) return <div className="min-h-screen flex items-center justify-center bg-slate-50"><CenterLoader size="lg" /></div>;
+  if (!token || !wsUrl) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-[#121418]">
+        <CenterLoader size="lg" />
+      </div>
+    );
+  }
 
   return (
-    <LiveKitRoom
-      token={token}
-      serverUrl={wsUrl}
-      connect={true}
-    >
+    <LiveKitRoom token={token} serverUrl={wsUrl} connect={true}>
       <TutorOnlineClassStageInner params={params} />
     </LiveKitRoom>
   );

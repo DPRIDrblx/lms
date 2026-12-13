@@ -4,9 +4,15 @@ import { useEffect, useState } from "react";
 import { createClient } from "@/lib/supabase";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
-import { Calendar, Clock, Trash2, Plus, Users, Link2, KeyRound, FileText, ChevronRight, Edit3, MapPin } from "lucide-react";
+import { Calendar, Clock, Trash2, Plus, Users, Link2, KeyRound, FileText, ChevronRight, Edit3, MapPin, CalendarClock, ArrowLeftRight, UserCheck } from "lucide-react";
 import toast from "react-hot-toast";
 import { Modal } from "@/components/ui/modal";
+import {
+  RescheduleModal,
+  TransferTutorModal,
+  toLocalDateInput,
+  toLocalTimeInput,
+} from "@/components/schedules/ScheduleActionModals";
 
 
 
@@ -15,6 +21,7 @@ export default function CenterSchedulesManager() {
   const [schedules, setSchedules] = useState<any[]>([]);
   const [classes, setClasses] = useState<any[]>([]);
   const [branches, setBranches] = useState<any[]>([]);
+  const [tutors, setTutors] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   
   // Form State
@@ -26,8 +33,13 @@ export default function CenterSchedulesManager() {
   const [driveLink, setDriveLink] = useState("");
   const [colorTheme, setColorTheme] = useState("ocean_blue");
   const [branchId, setBranchId] = useState("");
+  const [tutorId, setTutorId] = useState("");
   const [isOnline, setIsOnline] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
+
+  // Action Modals State
+  const [rescheduleTarget, setRescheduleTarget] = useState<any>(null);
+  const [transferTarget, setTransferTarget] = useState<any>(null);
 
   // Summary Modal State
   const [isSummaryModalOpen, setIsSummaryModalOpen] = useState(false);
@@ -46,10 +58,33 @@ export default function CenterSchedulesManager() {
     const { data: branchData } = await supabase.from("nia_branches").select("*").order("name");
     if (branchData) setBranches(branchData);
 
+    // Fetch tutors
+    try {
+      const res = await fetch("/api/tutors");
+      if (res.ok) {
+        const tutorList = await res.json();
+        if (Array.isArray(tutorList)) setTutors(tutorList);
+      } else {
+        const { data: fallbackTutors } = await supabase
+          .from("profiles")
+          .select("id, full_name, avatar_url")
+          .eq("role", "tutor")
+          .order("full_name");
+        if (fallbackTutors) setTutors(fallbackTutors);
+      }
+    } catch {
+      const { data: fallbackTutors } = await supabase
+        .from("profiles")
+        .select("id, full_name, avatar_url")
+        .eq("role", "tutor")
+        .order("full_name");
+      if (fallbackTutors) setTutors(fallbackTutors);
+    }
+
     // Fetch schedules
     const { data: schedData } = await supabase
       .from("center_schedules")
-      .select("*, classes(name)")
+      .select("*, classes(name), tutor:tutor_id(id, full_name, avatar_url)")
       .order("schedule_time", { ascending: true });
     if (schedData) setSchedules(schedData);
     
@@ -88,6 +123,7 @@ export default function CenterSchedulesManager() {
         drive_link: driveLink,
         color_theme: colorTheme,
         branch_id: branchId || null,
+        tutor_id: tutorId || null,
         is_online: isOnline
       }).eq("id", editingId);
 
@@ -110,6 +146,7 @@ export default function CenterSchedulesManager() {
         attendance_code: attendanceCode,
         color_theme: colorTheme,
         branch_id: branchId || null,
+        tutor_id: tutorId || null,
         is_online: isOnline
       });
 
@@ -131,21 +168,22 @@ export default function CenterSchedulesManager() {
     setDriveLink("");
     setColorTheme("ocean_blue");
     setBranchId("");
+    setTutorId("");
     setIsOnline(false);
     setTargetClassIds([]);
     setEditingId(null);
   };
 
   const handleEditClick = (schedule: any) => {
-    const d = new Date(schedule.schedule_time);
     setTitle(schedule.title);
-    setScheduleDate(d.toISOString().split('T')[0]);
-    setScheduleTime(d.toTimeString().substring(0, 5));
+    setScheduleDate(toLocalDateInput(schedule.schedule_time));
+    setScheduleTime(toLocalTimeInput(schedule.schedule_time));
     setDescription(schedule.description || "");
     setTargetClassIds(schedule.target_class_ids || (schedule.class_id ? [schedule.class_id] : []));
     setDriveLink(schedule.drive_link || "");
     setColorTheme(schedule.color_theme || "ocean_blue");
     setBranchId(schedule.branch_id || "");
+    setTutorId(schedule.tutor_id || "");
     setIsOnline(schedule.is_online || false);
     setEditingId(schedule.id);
     
@@ -245,6 +283,20 @@ export default function CenterSchedulesManager() {
                   <option value="">-- Bebas Cabang / Tentukan Nanti --</option>
                   {branches.map(b => (
                     <option key={b.id} value={b.id}>{b.name}</option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-sm font-bold text-slate-700 mb-1">Tutor Pengajar (Opsional)</label>
+                <select 
+                  className="w-full p-3 bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
+                  value={tutorId}
+                  onChange={(e) => setTutorId(e.target.value)}
+                >
+                  <option value="">-- Terbuka untuk Diklaim Tutor --</option>
+                  {tutors.map(t => (
+                    <option key={t.id} value={t.id}>{t.full_name}</option>
                   ))}
                 </select>
               </div>
@@ -409,6 +461,11 @@ export default function CenterSchedulesManager() {
                             <span className="w-1.5 h-1.5 rounded-full bg-indigo-500 animate-pulse"></span> Online
                           </span>
                         )}
+                        {s.is_rescheduled && (
+                          <span className="inline-flex items-center gap-1 bg-amber-100 text-amber-800 px-2 py-0.5 rounded text-[10px] font-black uppercase tracking-wider">
+                            <CalendarClock className="w-3 h-3" /> Dijadwalkan Ulang
+                          </span>
+                        )}
                       </h3>
                       
                       <div className="ml-2 space-y-2 text-sm text-slate-500 font-medium mb-4">
@@ -419,6 +476,14 @@ export default function CenterSchedulesManager() {
                         <div className="flex items-center gap-2">
                           <Clock className="w-4 h-4 text-amber-500" />
                           {dateObj.toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })}
+                        </div>
+                        <div className={`flex items-center gap-2 w-fit px-2.5 py-1 rounded-md text-xs font-bold ${
+                          s.tutor?.full_name
+                            ? "text-teal-700 bg-teal-50"
+                            : "text-amber-700 bg-amber-50"
+                        }`}>
+                          <UserCheck className="w-3.5 h-3.5" />
+                          Tutor: {s.tutor?.full_name || "Belum ditentukan"}
                         </div>
                         {s.attendance_code && (
                           <div className="flex items-center gap-2 text-emerald-600 bg-emerald-50 w-fit px-2 py-1 rounded-md">
@@ -435,7 +500,25 @@ export default function CenterSchedulesManager() {
                       </div>
                     </div>
 
-                    <div className="bg-slate-50 p-3 ml-2 border-t border-slate-100 mt-auto">
+                    <div className="bg-slate-50 p-3 ml-2 border-t border-slate-100 mt-auto space-y-2">
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setRescheduleTarget(s)}
+                          className="flex items-center justify-center gap-1.5 text-xs font-bold text-amber-700 bg-amber-50 hover:bg-amber-100 border border-amber-200 py-2 px-2.5 rounded-lg transition-colors"
+                        >
+                          <CalendarClock className="w-3.5 h-3.5" />
+                          Reschedule
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setTransferTarget(s)}
+                          className="flex items-center justify-center gap-1.5 text-xs font-bold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 py-2 px-2.5 rounded-lg transition-colors"
+                        >
+                          <ArrowLeftRight className="w-3.5 h-3.5" />
+                          Pindah Tutor
+                        </button>
+                      </div>
                       <button 
                         onClick={() => handleOpenSummary(s)}
                         className="w-full flex items-center justify-between text-sm font-bold text-blue-600 hover:text-blue-700 hover:bg-blue-50 p-2 rounded-lg transition-colors"
@@ -488,6 +571,22 @@ export default function CenterSchedulesManager() {
           </div>
         </div>
       </Modal>
+
+      <RescheduleModal
+        isOpen={!!rescheduleTarget}
+        onClose={() => setRescheduleTarget(null)}
+        schedule={rescheduleTarget}
+        onSuccess={fetchData}
+      />
+
+      <TransferTutorModal
+        isOpen={!!transferTarget}
+        onClose={() => setTransferTarget(null)}
+        schedule={transferTarget}
+        tutors={tutors}
+        canUnassign={true}
+        onSuccess={() => fetchData()}
+      />
 
     </div>
   );

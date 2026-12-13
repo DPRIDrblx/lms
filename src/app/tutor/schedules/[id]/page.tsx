@@ -9,10 +9,12 @@ import { Button } from "@/components/ui/button";
 import { TUTORING_TOPICS, EducationLevel, Subject, Topic } from "@/lib/tutoring-topics";
 import { 
   ArrowLeft, Clock, Users, BookOpen, Save, CheckCircle2, 
-  Camera, FileText, Loader2, KeyRound, Sparkles, MapPin, Star, Plus, Minus, Video
+  Camera, FileText, Loader2, KeyRound, Sparkles, MapPin, Star, Plus, Minus, Video,
+  CalendarClock, ArrowLeftRight
 } from "lucide-react";
 import LiveInteractionsPanel from "@/components/tutor/LiveInteractionsPanel";
 import AttendanceQRCode from "@/components/tutor/AttendanceQRCode";
+import { RescheduleModal, TransferTutorModal } from "@/components/schedules/ScheduleActionModals";
 import toast from "react-hot-toast";
 import jsPDF from "jspdf";
 
@@ -35,6 +37,9 @@ export default function LessonWorkspacePage() {
   const [votes, setVotes] = useState<any[]>([]);
   const [isTogglingVoting, setIsTogglingVoting] = useState(false);
   const [studentMoods, setStudentMoods] = useState<Record<string, string>>({});
+  const [tutors, setTutors] = useState<any[]>([]);
+  const [isRescheduleOpen, setIsRescheduleOpen] = useState(false);
+  const [isTransferOpen, setIsTransferOpen] = useState(false);
 
   useEffect(() => {
     if (!schedule) return;
@@ -85,9 +90,18 @@ export default function LessonWorkspacePage() {
 
   const fetchData = async () => {
     setLoading(true);
+    try {
+      const res = await fetch("/api/tutors");
+      if (res.ok) {
+        const list = await res.json();
+        if (Array.isArray(list)) setTutors(list);
+      }
+    } catch {
+      // ignore
+    }
     const { data: sched } = await supabase
       .from("center_schedules")
-      .select("*, classes(name), branch:branch_id(name), room:room_id(room_number)")
+      .select("*, classes(name), tutor:tutor_id(id, full_name, avatar_url), branch:branch_id(name), room:room_id(room_number)")
       .eq("id", id)
       .single();
 
@@ -576,39 +590,90 @@ export default function LessonWorkspacePage() {
 
   return (
     <div className="p-6 md:p-10 max-w-5xl mx-auto space-y-8">
-      <div className="flex items-center gap-4">
-        <button onClick={() => router.push("/tutor/schedules")} className="w-10 h-10 bg-white rounded-xl border border-slate-200 flex items-center justify-center hover:bg-slate-50">
-          <ArrowLeft className="w-5 h-5 text-slate-600" />
-        </button>
-        <div>
-          <div className="flex items-center gap-2">
-            <h1 className="text-2xl font-black text-slate-900">{schedule.title}</h1>
-            {isCompleted && <span className="px-2 py-1 bg-green-100 text-green-700 text-xs font-bold rounded-lg">Selesai</span>}
-            {!isCompleted && timeLeft && (
-              <span className={`px-3 py-1 text-xs font-bold rounded-lg animate-pulse ${
-                timeLeft === 'Sedang Berlangsung' ? 'bg-red-100 text-red-700' : 'bg-amber-100 text-amber-700'
-              }`}>
-                {timeLeft}
-              </span>
-            )}
-          </div>
-          <p className="text-slate-500 font-medium flex flex-wrap items-center gap-3 text-sm mt-2">
-            <span className="flex items-center gap-1"><Clock className="w-4 h-4" /> {new Date(schedule.schedule_time).toLocaleString('id-ID')}</span>
-            <span className="text-slate-300">•</span>
-            <span className="flex items-center gap-1"><Users className="w-4 h-4" /> Kelas: {schedule.classes?.name || 'Umum'}</span>
-            {schedule.branch && (
-              <>
-                <span className="text-slate-300">•</span>
-                <span className="flex items-center gap-1 text-indigo-600 font-bold bg-indigo-50 px-2 py-0.5 rounded">
-                  <MapPin className="w-4 h-4" /> 
-                  Cabang {schedule.branch.name}
-                  {schedule.room && ` - Ruang ${schedule.room.room_number}`}
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+        <div className="flex items-center gap-4">
+          <button onClick={() => router.push("/tutor/schedules")} className="w-10 h-10 bg-white rounded-xl border border-slate-200 flex items-center justify-center hover:bg-slate-50 shrink-0">
+            <ArrowLeft className="w-5 h-5 text-slate-600" />
+          </button>
+          <div>
+            <div className="flex flex-wrap items-center gap-2">
+              <h1 className="text-2xl font-black text-slate-900">{schedule.title}</h1>
+              {isCompleted && <span className="px-2 py-1 bg-green-100 text-green-700 text-xs font-bold rounded-lg">Selesai</span>}
+              {schedule.is_rescheduled && (
+                <span className="inline-flex items-center gap-1 px-2.5 py-1 bg-amber-100 text-amber-800 text-xs font-bold rounded-lg">
+                  <CalendarClock className="w-3.5 h-3.5" /> Dijadwalkan Ulang
                 </span>
-              </>
-            )}
-          </p>
+              )}
+              {!isCompleted && timeLeft && (
+                <span className={`px-3 py-1 text-xs font-bold rounded-lg animate-pulse ${
+                  timeLeft === 'Sedang Berlangsung' ? 'bg-red-100 text-red-700' : 'bg-amber-100 text-amber-700'
+                }`}>
+                  {timeLeft}
+                </span>
+              )}
+            </div>
+            <p className="text-slate-500 font-medium flex flex-wrap items-center gap-3 text-sm mt-2">
+              <span className="flex items-center gap-1"><Clock className="w-4 h-4" /> {new Date(schedule.schedule_time).toLocaleString('id-ID')}</span>
+              <span className="text-slate-300">•</span>
+              <span className="flex items-center gap-1"><Users className="w-4 h-4" /> Kelas: {schedule.classes?.name || 'Umum'}</span>
+              {schedule.branch && (
+                <>
+                  <span className="text-slate-300">•</span>
+                  <span className="flex items-center gap-1 text-indigo-600 font-bold bg-indigo-50 px-2 py-0.5 rounded">
+                    <MapPin className="w-4 h-4" /> 
+                    Cabang {schedule.branch.name}
+                    {schedule.room && ` - Ruang ${schedule.room.room_number}`}
+                  </span>
+                </>
+              )}
+            </p>
+          </div>
         </div>
+        {!isCompleted && (
+          <div className="flex flex-wrap gap-2 shrink-0">
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              onClick={() => setIsRescheduleOpen(true)}
+              className="border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100 font-bold"
+            >
+              <CalendarClock className="w-4 h-4 mr-1.5" /> Reschedule
+            </Button>
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              onClick={() => setIsTransferOpen(true)}
+              className="border-indigo-200 bg-indigo-50 text-indigo-800 hover:bg-indigo-100 font-bold"
+            >
+              <ArrowLeftRight className="w-4 h-4 mr-1.5" /> Pindah Tutor
+            </Button>
+          </div>
+        )}
       </div>
+
+      <RescheduleModal
+        isOpen={isRescheduleOpen}
+        onClose={() => setIsRescheduleOpen(false)}
+        schedule={schedule}
+        onSuccess={fetchData}
+      />
+
+      <TransferTutorModal
+        isOpen={isTransferOpen}
+        onClose={() => setIsTransferOpen(false)}
+        schedule={schedule}
+        tutors={tutors}
+        canUnassign={true}
+        onSuccess={(newTutorId) => {
+          if (newTutorId !== profile?.id) {
+            router.push("/tutor/schedules");
+          } else {
+            fetchData();
+          }
+        }}
+      />
 
       {schedule.is_online && (
         <div className="bg-indigo-900 rounded-2xl p-6 text-white shadow-xl flex flex-col md:flex-row items-center justify-between gap-4 border border-indigo-700 relative overflow-hidden">
