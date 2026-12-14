@@ -14,6 +14,7 @@ import {
   LaserPoint,
 } from "@/components/online/CanvaPresentationStage";
 import { NtoSwal } from "@/lib/nto-swal";
+import { isOnlineClinic } from "@/lib/clinic-utils";
 import toast from "react-hot-toast";
 import { cn } from "@/lib/utils";
 import {
@@ -1204,8 +1205,22 @@ export function ClinicOnlineRoom({ clinicId, role, backUrl }: ClinicOnlineRoomPr
         return;
       }
 
-      if (!clinicData.is_online) {
+      if (!isOnlineClinic(clinicData)) {
         setAccessError("Sesi Klinik Tutor ini bertipe Offline (Tatap Muka di Cabang).");
+        setLoading(false);
+        return;
+      }
+
+      if (clinicData.status === "pending") {
+        setAccessError(
+          "Sesi Klinik ini masih menunggu persetujuan Operator Les. Ruang Teleconference akan terbuka setelah disetujui Operator."
+        );
+        setLoading(false);
+        return;
+      }
+
+      if (clinicData.status === "rejected") {
+        setAccessError("Sesi Klinik Tutor ini telah ditolak oleh Operator Les.");
         setLoading(false);
         return;
       }
@@ -1221,20 +1236,6 @@ export function ClinicOnlineRoom({ clinicId, role, backUrl }: ClinicOnlineRoomPr
         setAccessError("Anda tidak memiliki akses ke ruang Klinik Online ini.");
         setLoading(false);
         return;
-      }
-
-      // Auto-approve if the assigned tutor enters a pending online clinic directly
-      if (isAuthorizedTutor && clinicData.status === "pending") {
-        await fetch("/api/clinics", {
-          method: "POST",
-          headers: { "Content-Type": "application/json", ...authHeaders },
-          body: JSON.stringify({
-            action: "update_clinic",
-            clinicId,
-            updates: { status: "approved" },
-          }),
-        }).catch(() => {});
-        clinicData = { ...clinicData, status: "approved" };
       }
 
       setClinic(clinicData);

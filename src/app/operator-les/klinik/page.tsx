@@ -29,6 +29,7 @@ import {
 import { CenterLoader } from "@/components/ui/center-loader";
 import toast from "react-hot-toast";
 import { cn } from "@/lib/utils";
+import { isOnlineClinic } from "@/lib/clinic-utils";
 import { SUBJECT_OPTIONS } from "@/lib/tutoring-topics";
 
 type StatusFilter = "all" | "pending" | "approved" | "completed" | "rejected";
@@ -228,7 +229,7 @@ export default function OperatorKlinikPage() {
       pending: clinics.filter((c) => c.status === "pending").length,
       approved: clinics.filter((c) => c.status === "approved").length,
       completed: clinics.filter((c) => c.status === "completed").length,
-      online: clinics.filter((c) => c.is_online).length,
+      online: clinics.filter((c) => isOnlineClinic(c)).length,
       publik: clinics.filter((c) => c.is_public).length,
     };
   }, [clinics]);
@@ -237,8 +238,8 @@ export default function OperatorKlinikPage() {
     const q = searchQuery.trim().toLowerCase();
     return clinics.filter((c) => {
       if (statusFilter !== "all" && c.status !== statusFilter) return false;
-      if (modeFilter === "online" && !c.is_online) return false;
-      if (modeFilter === "offline" && c.is_online) return false;
+      if (modeFilter === "online" && !isOnlineClinic(c)) return false;
+      if (modeFilter === "offline" && isOnlineClinic(c)) return false;
       if (q) {
         const text = [
           c.subject,
@@ -272,6 +273,13 @@ export default function OperatorKlinikPage() {
     }
 
     setIsSubmitting(true);
+    const chosenBranch = branches.find((b) => b.id === selectedBranch);
+    const branchIsOnline =
+      chosenBranch &&
+      (String(chosenBranch.name || "").toLowerCase().includes("online") ||
+        String(chosenBranch.name || "").toLowerCase().includes("nto"));
+    const effectiveIsOnline = Boolean(isOnline || branchIsOnline);
+
     const payload = {
       branch_id: isOnline ? null : selectedBranch,
       student_id: selectedStudent || null,
@@ -283,7 +291,7 @@ export default function OperatorKlinikPage() {
       topic,
       help_needed: helpNeeded || null,
       status: "approved",
-      is_online: isOnline,
+      is_online: effectiveIsOnline,
       is_public: isPublic,
       max_participants: isPublic ? maxParticipants : 1,
       banner_url: bannerUrl.trim() || null,
@@ -546,12 +554,12 @@ export default function OperatorKlinikPage() {
                       <span
                         className={cn(
                           "inline-flex items-center gap-1 text-[11px] font-black px-2.5 py-1 rounded-full border",
-                          clinic.is_online
+                          isOnlineClinic(clinic)
                             ? "bg-indigo-50 text-indigo-700 border-indigo-200"
                             : "bg-slate-100 text-slate-700 border-slate-200"
                         )}
                       >
-                        {clinic.is_online ? (
+                        {isOnlineClinic(clinic) ? (
                           <>
                             <Video className="w-3.5 h-3.5" /> Online (NTO)
                           </>
@@ -983,7 +991,7 @@ export default function OperatorKlinikPage() {
               </h3>
               <p className="text-xs text-slate-500 mt-1">
                 Tutor: {detailClinic.tutor?.full_name} •{" "}
-                {detailClinic.is_online ? "Online NTO" : detailClinic.branch?.name || "Offline"}
+                {isOnlineClinic(detailClinic) ? "Online NTO" : detailClinic.branch?.name || "Offline"}
               </p>
             </div>
 

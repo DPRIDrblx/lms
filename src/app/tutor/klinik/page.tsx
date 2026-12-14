@@ -32,6 +32,7 @@ import { Button } from "@/components/ui/button";
 import { ClinicChatPanel } from "@/components/klinik/ClinicChatPanel";
 import toast from "react-hot-toast";
 import { cn } from "@/lib/utils";
+import { isOnlineClinic } from "@/lib/clinic-utils";
 
 const CLINIC_BANNERS = [
   "https://images.unsplash.com/photo-1518152006812-edab29b069ac?auto=format&fit=crop&w=800&q=80",
@@ -72,7 +73,6 @@ export default function TutorKlinikPage() {
   // Chat Modal
   const [chatClinic, setChatClinic] = useState<any>(null);
   const [isChatModalOpen, setIsChatModalOpen] = useState(false);
-  const [approvingId, setApprovingId] = useState<string | null>(null);
 
   const getAuthHeaders = useCallback(async (): Promise<Record<string, string>> => {
     const { data } = await supabase.auth.getSession();
@@ -200,60 +200,31 @@ export default function TutorKlinikPage() {
   };
 
   const stats = useMemo(() => {
-    const active = clinics.filter((c) => c.status === "pending" || c.status === "approved");
+    const active = clinics.filter((c) => c.status === "pending" || c.status === "approved" || c.status === "ongoing");
     return {
       active: active.length,
-      online: active.filter((c) => c.is_online).length,
-      offline: active.filter((c) => !c.is_online).length,
+      online: active.filter((c) => isOnlineClinic(c)).length,
+      offline: active.filter((c) => !isOnlineClinic(c)).length,
       completed: clinics.filter((c) => c.status === "completed").length,
     };
   }, [clinics]);
 
   const filteredClinics = useMemo(() => {
     return clinics.filter((c) => {
-      if (activeTab === "aktif" && c.status !== "pending" && c.status !== "approved")
+      if (
+        activeTab === "aktif" &&
+        c.status !== "pending" &&
+        c.status !== "approved" &&
+        c.status !== "ongoing"
+      )
         return false;
       if (activeTab === "selesai" && c.status !== "completed" && c.status !== "rejected")
         return false;
-      if (modeFilter === "online" && !c.is_online) return false;
-      if (modeFilter === "offline" && c.is_online) return false;
+      if (modeFilter === "online" && !isOnlineClinic(c)) return false;
+      if (modeFilter === "offline" && isOnlineClinic(c)) return false;
       return true;
     });
   }, [clinics, activeTab, modeFilter]);
-
-  const handleApproveClinic = async (clinic: any, enterOnlineAfter = false) => {
-    setApprovingId(clinic.id);
-    let { error } = await supabase
-      .from("tutor_clinics")
-      .update({ status: "approved" })
-      .eq("id", clinic.id);
-
-    if (error) {
-      const apiRes = await postClinicApi({
-        action: "update_clinic",
-        clinicId: clinic.id,
-        updates: { status: "approved" },
-      });
-      error = apiRes.error as any;
-    }
-
-    setApprovingId(null);
-    if (error) {
-      toast.error("Gagal menyetujui sesi: " + error.message);
-      return;
-    }
-
-    setClinics((prev) =>
-      prev.map((c) => (c.id === clinic.id ? { ...c, status: "approved" } : c))
-    );
-
-    if (enterOnlineAfter) {
-      toast.success("Sesi disetujui! Memasuki Teleconference (NTO)...");
-      router.push(`/tutor/klinik/${clinic.id}/online`);
-    } else {
-      toast.success("Sesi Klinik disetujui!");
-    }
-  };
 
   const handleOpenEdit = (clinic: any) => {
     setSelectedClinic(clinic);
@@ -301,11 +272,17 @@ export default function TutorKlinikPage() {
     e.preventDefault();
     if (!selectedClinic) return;
     setIsSubmitting(true);
-    const updates = {
+    const updates: Record<string, any> = {
       clinic_plan: clinicPlan,
       clinic_report: clinicReport,
-      status: clinicStatus,
     };
+    // Hanya izinkan tutor menandai sesi yang sudah disetujui sebagai selesai (bukan menyetujui pending)
+    if (
+      (selectedClinic.status === "approved" || selectedClinic.status === "ongoing") &&
+      (clinicStatus === "approved" || clinicStatus === "completed")
+    ) {
+      updates.status = clinicStatus;
+    }
     let { error } = await supabase
       .from("tutor_clinics")
       .update(updates)
@@ -510,7 +487,7 @@ export default function TutorKlinikPage() {
                     "h-32 relative flex flex-col justify-between p-4 group",
                     clinic.banner_url
                       ? "bg-slate-900"
-                      : clinic.is_online
+                      : isOnlineClinic(clinic)
                       ? "bg-gradient-to-br from-indigo-700 to-blue-900"
                       : "bg-gradient-to-br from-emerald-500 to-teal-700"
                   )}
@@ -526,7 +503,7 @@ export default function TutorKlinikPage() {
 
                   <div className="relative z-10 flex items-center justify-between gap-2">
                     <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase bg-white/20 backdrop-blur-md text-white">
-                      {clinic.is_online ? (
+                      {isOnlineClinic(clinic) ? (
                         <>
                           <Video className="w-3 h-3" /> Online NTO
                         </>
@@ -645,21 +622,17 @@ export default function TutorKlinikPage() {
                   </div>
 
                   <div className="space-y-2 pt-3 border-t border-slate-100">
-                    {clinic.is_online &&
+                    {isOnlineClinic(clinic) &&
                       clinic.status !== "completed" &&
                       clinic.status !== "rejected" && (
                         clinic.status === "pending" ? (
-                          <Button
-                            onClick={() => handleApproveClinic(clinic, true)}
-                            disabled={approvingId === clinic.id}
-                            className="w-full bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white rounded-xl h-10 text-xs font-black shadow-md"
+                          <div
+                            className="w-full px-3 py-2.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 text-[11px] font-bold flex items-center justify-center gap-1.5"
+                            title="Hanya Operator Les yang berhak menyetujui sesi klinik ini"
                           >
-                            <Video className="w-4 h-4 mr-1.5" />
-                            {approvingId === clinic.id
-                              ? "Menyetujui..."
-                              : "Setujui & Masuk Teleconference (NTO)"}
-                            <ArrowRight className="w-4 h-4 ml-1.5" />
-                          </Button>
+                            <Video className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                            <span>Teleconference NTO • Menunggu Persetujuan Operator</span>
+                          </div>
                         ) : (
                           <Button
                             onClick={() => router.push(`/tutor/klinik/${clinic.id}/online`)}
@@ -670,17 +643,6 @@ export default function TutorKlinikPage() {
                           </Button>
                         )
                       )}
-
-                    {!clinic.is_online && clinic.status === "pending" && (
-                      <Button
-                        onClick={() => handleApproveClinic(clinic, false)}
-                        disabled={approvingId === clinic.id}
-                        className="w-full bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl h-9 text-xs font-black"
-                      >
-                        <CheckCircle2 className="w-4 h-4 mr-1.5" />
-                        {approvingId === clinic.id ? "Menyetujui..." : "Setujui Jadwal Klinik"}
-                      </Button>
-                    )}
 
                     <div className="grid grid-cols-2 gap-2">
                       <Button
@@ -726,7 +688,9 @@ export default function TutorKlinikPage() {
                   {selectedClinic.subject} — {selectedClinic.topic}
                 </h4>
                 <span className="text-xs font-bold text-slate-500">
-                  {selectedClinic.is_online ? "Online NTO" : selectedClinic.branch?.name || "Offline"}
+                  {isOnlineClinic(selectedClinic)
+                    ? "Online NTO"
+                    : selectedClinic.branch?.name || "Offline"}
                 </span>
               </div>
               {selectedClinic.help_needed && (
@@ -783,14 +747,22 @@ export default function TutorKlinikPage() {
               <label className="block text-xs font-black uppercase tracking-wider text-slate-500 mb-1.5">
                 Status Sesi Klinik
               </label>
-              <select
-                value={clinicStatus}
-                onChange={(e) => setClinicStatus(e.target.value)}
-                className="w-full p-3 rounded-xl border border-slate-200 bg-white font-bold text-sm"
-              >
-                <option value="approved">Aktif / Disetujui</option>
-                <option value="completed">Selesai (Minta Penilaian Siswa)</option>
-              </select>
+              {selectedClinic.status === "pending" || selectedClinic.status === "rejected" ? (
+                <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs font-bold text-amber-800">
+                  {selectedClinic.status === "pending"
+                    ? "Menunggu Persetujuan Operator Les (hanya Operator Les yang berhak menyetujui sesi)."
+                    : "Sesi ini ditolak oleh Operator Les."}
+                </div>
+              ) : (
+                <select
+                  value={clinicStatus}
+                  onChange={(e) => setClinicStatus(e.target.value)}
+                  className="w-full p-3 rounded-xl border border-slate-200 bg-white font-bold text-sm"
+                >
+                  <option value="approved">Aktif / Disetujui</option>
+                  <option value="completed">Selesai (Minta Penilaian Siswa)</option>
+                </select>
+              )}
             </div>
 
             <div className="flex justify-end gap-2 pt-3 border-t border-slate-100">
@@ -875,7 +847,9 @@ export default function TutorKlinikPage() {
             <div className="bg-slate-900 text-white rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div>
                 <p className="text-[10px] font-black uppercase tracking-wider text-indigo-300">
-                  {chatClinic.is_online ? "Online NTO" : chatClinic.branch?.name || "Offline"}
+                  {isOnlineClinic(chatClinic)
+                    ? "Online NTO"
+                    : chatClinic.branch?.name || "Offline"}
                 </p>
                 <h4 className="font-black text-base">
                   {chatClinic.subject} — {chatClinic.topic}
@@ -884,24 +858,16 @@ export default function TutorKlinikPage() {
                   Siswa: {chatClinic.student?.full_name || "Sesi Terbuka Publik"}
                 </p>
               </div>
-              {chatClinic.is_online &&
-                chatClinic.status !== "completed" &&
-                chatClinic.status !== "rejected" && (
+              {isOnlineClinic(chatClinic) &&
+                (chatClinic.status === "approved" || chatClinic.status === "ongoing") && (
                   <Button
                     onClick={() => {
                       setIsChatModalOpen(false);
-                      if (chatClinic.status === "pending") {
-                        handleApproveClinic(chatClinic, true);
-                      } else {
-                        router.push(`/tutor/klinik/${chatClinic.id}/online`);
-                      }
+                      router.push(`/tutor/klinik/${chatClinic.id}/online`);
                     }}
                     className="bg-indigo-500 hover:bg-indigo-600 text-white rounded-xl text-xs font-black shrink-0"
                   >
-                    <Video className="w-4 h-4 mr-1.5" />
-                    {chatClinic.status === "pending"
-                      ? "Setujui & Masuk Teleconference"
-                      : "Masuk Teleconference (NTO)"}
+                    <Video className="w-4 h-4 mr-1.5" /> Masuk Teleconference (NTO)
                   </Button>
                 )}
             </div>

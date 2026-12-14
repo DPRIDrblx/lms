@@ -36,6 +36,7 @@ import { Button } from "@/components/ui/button";
 import { ClinicChatPanel } from "@/components/klinik/ClinicChatPanel";
 import toast from "react-hot-toast";
 import { cn } from "@/lib/utils";
+import { isOnlineClinic } from "@/lib/clinic-utils";
 import { SUBJECT_OPTIONS } from "@/lib/tutoring-topics";
 
 type TabType = "saya" | "publik" | "riwayat";
@@ -279,7 +280,7 @@ export default function KlinikTanyaTutorPage() {
       const isActiveStatus = !isHistoryStatus;
       if (info.isJoined && isActiveStatus) myActive++;
       if (c.is_public && isActiveStatus) publicOpen++;
-      if (c.is_online && isActiveStatus && (info.isJoined || c.is_public)) onlineCount++;
+      if (isOnlineClinic(c) && isActiveStatus && (info.isJoined || c.is_public)) onlineCount++;
       if (info.isJoined && isHistoryStatus) {
         completedCount++;
       }
@@ -305,8 +306,8 @@ export default function KlinikTanyaTutorPage() {
         if (!info.isJoined || !isHistoryStatus) return false;
       }
 
-      if (modeFilter === "online" && !c.is_online) return false;
-      if (modeFilter === "offline" && c.is_online) return false;
+      if (modeFilter === "online" && !isOnlineClinic(c)) return false;
+      if (modeFilter === "offline" && isOnlineClinic(c)) return false;
 
       if (q) {
         const haystack = [
@@ -345,6 +346,13 @@ export default function KlinikTanyaTutorPage() {
 
     setIsSubmitting(true);
 
+    const chosenBranch = branches.find((b) => b.id === selectedBranch);
+    const branchIsOnline =
+      chosenBranch &&
+      (String(chosenBranch.name || "").toLowerCase().includes("online") ||
+        String(chosenBranch.name || "").toLowerCase().includes("nto"));
+    const effectiveIsOnline = Boolean(isOnline || branchIsOnline);
+
     const payload: any = {
       branch_id: isOnline ? null : selectedBranch,
       student_id: profile.id,
@@ -356,7 +364,7 @@ export default function KlinikTanyaTutorPage() {
       topic,
       help_needed: helpNeeded,
       status: "pending",
-      is_online: isOnline,
+      is_online: effectiveIsOnline,
       is_public: isPublic,
       max_participants: isPublic ? maxParticipants : studentCount,
       created_by_role: "student",
@@ -772,12 +780,13 @@ export default function KlinikTanyaTutorPage() {
                 {filteredClinics.map((clinic) => {
                   const date = new Date(clinic.schedule_date);
                   const info = getParticipantInfo(clinic);
+                  const clinicIsOnline = isOnlineClinic(clinic);
                   const canEnterOnline =
-                    Boolean(clinic.is_online) &&
+                    clinicIsOnline &&
                     (clinic.status === "approved" || clinic.status === "ongoing") &&
                     info.isJoined;
                   const isPendingOnline =
-                    Boolean(clinic.is_online) &&
+                    clinicIsOnline &&
                     clinic.status === "pending" &&
                     info.isJoined;
                   const myRating = info.isOwner
@@ -795,7 +804,7 @@ export default function KlinikTanyaTutorPage() {
                           "h-28 relative overflow-hidden p-4 flex flex-col justify-between",
                           clinic.banner_url
                             ? "bg-slate-900"
-                            : clinic.is_online
+                            : clinicIsOnline
                             ? "bg-gradient-to-br from-indigo-700 via-blue-700 to-indigo-900"
                             : "bg-gradient-to-br from-[#0F7F89] to-emerald-600"
                         )}
@@ -815,12 +824,12 @@ export default function KlinikTanyaTutorPage() {
                           <span
                             className={cn(
                               "inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider backdrop-blur-md",
-                              clinic.is_online
+                              clinicIsOnline
                                 ? "bg-indigo-500/80 text-white border border-indigo-300/40"
                                 : "bg-white/20 text-white border border-white/25"
                             )}
                           >
-                            {clinic.is_online ? (
+                            {clinicIsOnline ? (
                               <>
                                 <Video className="w-3 h-3" /> Online NTO
                               </>
@@ -940,10 +949,10 @@ export default function KlinikTanyaTutorPage() {
                           {isPendingOnline && (
                             <div
                               className="w-full px-3 py-2.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 text-[11px] font-bold flex items-center justify-center gap-1.5"
-                              title="Tombol Masuk Teleconference aktif setelah Tutor atau Operator menyetujui sesi ini"
+                              title="Tombol Masuk Teleconference aktif setelah Operator Les menyetujui sesi ini"
                             >
                               <Video className="w-3.5 h-3.5 text-amber-600 shrink-0" />
-                              <span>Teleconference NTO • Menunggu Persetujuan</span>
+                              <span>Teleconference NTO • Menunggu Persetujuan Operator</span>
                             </div>
                           )}
 
@@ -1356,14 +1365,14 @@ export default function KlinikTanyaTutorPage() {
                   <div
                     className={cn(
                       "rounded-2xl p-5 text-white relative overflow-hidden",
-                      selectedClinic.is_online
+                      isOnlineClinic(selectedClinic)
                         ? "bg-gradient-to-br from-indigo-800 to-blue-900"
                         : "bg-gradient-to-br from-[#0D747E] to-emerald-700"
                     )}
                   >
                     <div className="flex flex-wrap items-center gap-2 mb-2">
                       <span className="px-2.5 py-0.5 rounded-full bg-white/20 text-[10px] font-black uppercase">
-                        {selectedClinic.is_online
+                        {isOnlineClinic(selectedClinic)
                           ? "Online NTO"
                           : `Offline • ${selectedClinic.branch?.name || "Cabang"}`}
                       </span>
@@ -1395,7 +1404,7 @@ export default function KlinikTanyaTutorPage() {
                       </span>
                     </div>
 
-                    {selectedClinic.is_online &&
+                    {isOnlineClinic(selectedClinic) &&
                       (selectedClinic.status === "approved" ||
                         selectedClinic.status === "ongoing") &&
                       info.isJoined && (
@@ -1412,12 +1421,12 @@ export default function KlinikTanyaTutorPage() {
                         </div>
                       )}
 
-                    {selectedClinic.is_online &&
+                    {isOnlineClinic(selectedClinic) &&
                       selectedClinic.status === "pending" &&
                       info.isJoined && (
                         <div className="mt-4 inline-flex items-center gap-2 px-3 py-2 rounded-xl bg-amber-400/20 border border-amber-300/40 text-amber-100 text-xs font-bold">
                           <Video className="w-4 h-4 shrink-0" />
-                          Ruang Teleconference (NTO) aktif setelah disetujui Tutor atau Operator Les.
+                          Ruang Teleconference (NTO) aktif setelah disetujui Operator Les.
                         </div>
                       )}
                   </div>

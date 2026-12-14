@@ -299,7 +299,7 @@ export async function POST(request: Request) {
 
       const { data: existing } = await supabaseAdmin
         .from("tutor_clinics")
-        .select("id, student_id, tutor_id")
+        .select("id, student_id, tutor_id, status")
         .eq("id", clinicId)
         .maybeSingle();
 
@@ -315,9 +315,38 @@ export async function POST(request: Request) {
         return NextResponse.json({ error: "Forbidden" }, { status: 403 });
       }
 
-      // Restrict student-owner fields to safe reschedule / rating
       let safeUpdates = updates;
-      if (!isOp && !isTutor) {
+      if (!isOp && isTutor) {
+        if (
+          "status" in updates &&
+          updates.status !== existing.status &&
+          updates.status !== "completed"
+        ) {
+          return NextResponse.json(
+            {
+              error:
+                "Hanya Operator Les yang berhak menyetujui atau menolak sesi klinik.",
+            },
+            { status: 403 }
+          );
+        }
+
+        safeUpdates = {};
+        if ("clinic_plan" in updates) safeUpdates.clinic_plan = updates.clinic_plan;
+        if ("clinic_report" in updates) safeUpdates.clinic_report = updates.clinic_report;
+        if ("banner_url" in updates) safeUpdates.banner_url = updates.banner_url;
+        if ("online_session_state" in updates) {
+          safeUpdates.online_session_state = updates.online_session_state;
+        }
+        if (
+          "status" in updates &&
+          updates.status === "completed" &&
+          (existing.status === "approved" || existing.status === "ongoing")
+        ) {
+          safeUpdates.status = "completed";
+        }
+      } else if (!isOp && !isTutor) {
+        // Restrict student-owner fields to safe reschedule / rating
         safeUpdates = {};
         if ("schedule_date" in updates) safeUpdates.schedule_date = updates.schedule_date;
         if ("schedule_time" in updates) safeUpdates.schedule_time = updates.schedule_time;
