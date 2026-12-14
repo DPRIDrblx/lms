@@ -8,6 +8,7 @@ export interface DateItem {
   date: Date;
   label: string; // e.g. "15" or "15 Agt"
   dayName: string; // e.g. "Sabtu"
+  monthName?: string; // e.g. "Des", "Jan"
 }
 
 interface DateSliderProps {
@@ -20,22 +21,25 @@ interface DateSliderProps {
 export function DateSlider({ dates, activeDate, onChange, className }: DateSliderProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
 
-  // Function to format Date to standard YYYY-MM-DD for comparison
+  // Function to format Date to local YYYY-MM-DD for comparison
   const formatDateString = (d: Date) => {
-    return d.toISOString().split('T')[0];
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, "0");
+    const day = String(d.getDate()).padStart(2, "0");
+    return `${y}-${m}-${day}`;
   };
 
   const activeDateString = formatDateString(activeDate);
 
   const scrollLeft = () => {
     if (scrollRef.current) {
-      scrollRef.current.scrollBy({ left: -200, behavior: "smooth" });
+      scrollRef.current.scrollBy({ left: -320, behavior: "smooth" });
     }
   };
 
   const scrollRight = () => {
     if (scrollRef.current) {
-      scrollRef.current.scrollBy({ left: 200, behavior: "smooth" });
+      scrollRef.current.scrollBy({ left: 320, behavior: "smooth" });
     }
   };
 
@@ -69,12 +73,17 @@ export function DateSlider({ dates, activeDate, onChange, className }: DateSlide
                   : "border-slate-200 bg-white text-slate-500 hover:border-slate-300 hover:bg-slate-50"
               )}
             >
-              <span className={cn("text-[11px] font-bold uppercase tracking-wider mb-1", isActive ? "text-[#108B96]" : "text-slate-400")}>
+              <span className={cn("text-[11px] font-bold uppercase tracking-wider mb-0.5", isActive ? "text-[#108B96]" : "text-slate-400")}>
                 {item.dayName}
               </span>
               <span className={cn("text-[22px] leading-none", isActive ? "font-black" : "font-bold text-slate-700")}>
                 {item.label}
               </span>
+              {item.monthName && (
+                <span className={cn("text-[10px] font-bold uppercase leading-none mt-1", isActive ? "text-[#108B96]" : "text-slate-400")}>
+                  {item.monthName}
+                </span>
+              )}
             </button>
           );
         })}

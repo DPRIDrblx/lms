@@ -37,13 +37,22 @@ const THEME_STYLES: Record<string, string> = {
 const generateDates = (): DateItem[] => {
   const dates: DateItem[] = [];
   const today = new Date();
-  for (let i = 0; i < 14; i++) {
+  today.setHours(0, 0, 0, 0);
+
+  // Selalu jangkau minimal 60 hari ke depan dan minimal sampai akhir bulan depan
+  const endOfNextMonth = new Date(today.getFullYear(), today.getMonth() + 2, 0);
+  const daysUntilEndOfNextMonth =
+    Math.ceil((endOfNextMonth.getTime() - today.getTime()) / (1000 * 60 * 60 * 24)) + 1;
+  const totalDays = Math.max(60, daysUntilEndOfNextMonth);
+
+  for (let i = 0; i < totalDays; i++) {
     const d = new Date(today);
     d.setDate(today.getDate() + i);
     dates.push({
       date: d,
       label: d.getDate().toString(),
-      dayName: d.toLocaleDateString('id-ID', { weekday: 'short' })
+      dayName: d.toLocaleDateString('id-ID', { weekday: 'short' }),
+      monthName: d.toLocaleDateString('id-ID', { month: 'short' })
     });
   }
   return dates;
