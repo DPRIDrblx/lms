@@ -1,123 +1,196 @@
 "use client";
 
-import { useEffect, useState } from "react";
 import { useAuth } from "@/lib/auth-context";
 import { createClient } from "@/lib/supabase";
+import { useEffect, useState, useMemo, useCallback } from "react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import {
+  BookOpen,
+  Calendar,
+  Clock,
+  CheckCircle2,
+  Star,
+  Users,
+  User,
+  Image as ImageIcon,
+  Edit3,
+  Video,
+  Globe,
+  Lock,
+  Building,
+  Radio,
+  Settings,
+  ArrowRight,
+  Loader2,
+} from "lucide-react";
+import { CenterLoader } from "@/components/ui/center-loader";
 import { Card } from "@/components/ui/card";
-import { Button } from "@/components/ui/button";
 import { Modal } from "@/components/ui/modal";
-import { Loader2, BookOpen, User, Calendar, Clock, Users, Edit3, CheckCircle2, Star, MapPin, ImageIcon } from "lucide-react";
+import { Button } from "@/components/ui/button";
 import toast from "react-hot-toast";
+import { cn } from "@/lib/utils";
 
-const PREDEFINED_BANNERS = [
-  "BAHASA INDONESIA.png",
-  "BAHASA INGGRIS.png",
-  "DASAR PEMROGRAMAN.png",
-  "DESIGN GRAFIS & UI_UX APLIKASI.png",
-  "IPA.png",
-  "IPS.png",
-  "KEAMANAN SIBER.png",
-  "LOGIKA & ALGORITMA DIGITAL.png",
-  "Matematika.png",
-  "PENGEMBANGAN GAME KOMPUTER DASAR.png",
-  "PENGENALAN IOT & SENSOR.png",
-  "PPKN.png",
-  "TES MINAT BAKAT.png",
-  "TRYOUT.png",
-  "NTC SKILL UP.png",
-  "Skill Up Agustusan.png"
+const CLINIC_BANNERS = [
+  "https://images.unsplash.com/photo-1518152006812-edab29b069ac?auto=format&fit=crop&w=800&q=80",
+  "https://images.unsplash.com/photo-1509228468518-180dd4864904?auto=format&fit=crop&w=800&q=80",
+  "https://images.unsplash.com/photo-1532094349884-543bc11b234d?auto=format&fit=crop&w=800&q=80",
+  "https://images.unsplash.com/photo-1456513080510-7bf3a84b82f8?auto=format&fit=crop&w=800&q=80",
+  "https://images.unsplash.com/photo-1516321318423-f06f85e504b3?auto=format&fit=crop&w=800&q=80",
+  "https://images.unsplash.com/photo-1497633762265-9d179a990aa6?auto=format&fit=crop&w=800&q=80",
 ];
 
 export default function TutorKlinikPage() {
-  const { profile } = useAuth();
+  const { profile, refreshProfile } = useAuth();
+  const router = useRouter();
   const supabase = createClient();
-  const [clinics, setClinics] = useState<any[]>([]);
-  const [loading, setLoading] = useState(true);
 
-  // Modal states
+  const [clinics, setClinics] = useState<any[]>([]);
+  const [participantsByClinic, setParticipantsByClinic] = useState<Record<string, any[]>>({});
+  const [loading, setLoading] = useState(true);
+  const [activeTab, setActiveTab] = useState<"aktif" | "selesai">("aktif");
+  const [modeFilter, setModeFilter] = useState<"all" | "online" | "offline">("all");
+
+  // NTO status
+  const [isNtoAvailable, setIsNtoAvailable] = useState(false);
+  const [ntoSaving, setNtoSaving] = useState(false);
+
+  // Plan/Report Modal State
   const [selectedClinic, setSelectedClinic] = useState<any>(null);
-  const [isPlanModalOpen, setIsPlanModalOpen] = useState(false);
-  const [isReportModalOpen, setIsReportModalOpen] = useState(false);
-  const [isBannerModalOpen, setIsBannerModalOpen] = useState(false);
-  
-  // Form states
+  const [isEditModalOpen, setIsEditModalOpen] = useState(false);
   const [clinicPlan, setClinicPlan] = useState("");
   const [clinicReport, setClinicReport] = useState("");
-  const [bannerUrl, setBannerUrl] = useState("");
+  const [clinicStatus, setClinicStatus] = useState("approved");
   const [isSubmitting, setIsSubmitting] = useState(false);
 
-  const fetchClinics = async () => {
+  // Banner Modal
+  const [isBannerModalOpen, setIsBannerModalOpen] = useState(false);
+  const [bannerUrl, setBannerUrl] = useState("");
+
+  const fetchData = useCallback(async () => {
     if (!profile?.id) return;
     setLoading(true);
-    const { data, error } = await supabase
-      .from("tutor_clinics")
-      .select(`
-        *,
-        student:profiles!tutor_clinics_student_id_fkey(full_name),
-        branch:nia_branches(name)
-      `)
-      .eq("tutor_id", profile.id)
-      .in("status", ["approved", "completed"])
-      .order("schedule_date", { ascending: false });
 
-    if (error) {
-      toast.error("Gagal memuat data klinik");
-    } else if (data) {
-      setClinics(data);
+    const [clinicRes, ntoRes] = await Promise.all([
+      supabase
+        .from("tutor_clinics")
+        .select(
+          `
+          *,
+          student:profiles!tutor_clinics_student_id_fkey(id, full_name, avatar_url),
+          branch:nia_branches(id, name)
+        `
+        )
+        .eq("tutor_id", profile.id)
+        .order("schedule_date", { ascending: true })
+        .order("schedule_time", { ascending: true }),
+      supabase.from("profiles").select("is_nto_available").eq("id", profile.id).single(),
+    ]);
+
+    if (!ntoRes.error && ntoRes.data) {
+      setIsNtoAvailable(Boolean((ntoRes.data as any).is_nto_available));
+    } else {
+      setIsNtoAvailable(Boolean(profile.is_nto_available));
+    }
+
+    if (clinicRes.data) {
+      setClinics(clinicRes.data);
+      const ids = clinicRes.data.map((c: any) => c.id);
+      if (ids.length > 0) {
+        const { data: parts, error: partErr } = await supabase
+          .from("tutor_clinic_participants")
+          .select(
+            "id, clinic_id, student_id, rating, created_at, student:profiles!tutor_clinic_participants_student_id_fkey(id, full_name)"
+          )
+          .in("clinic_id", ids);
+
+        if (!partErr && parts) {
+          const map: Record<string, any[]> = {};
+          parts.forEach((p: any) => {
+            if (!map[p.clinic_id]) map[p.clinic_id] = [];
+            map[p.clinic_id].push(p);
+          });
+          setParticipantsByClinic(map);
+        }
+      }
     }
     setLoading(false);
-  };
+  }, [profile?.id, profile?.is_nto_available, supabase]);
 
   useEffect(() => {
-    fetchClinics();
-  }, [profile?.id, supabase]);
+    fetchData();
+  }, [fetchData]);
 
-  const handleSavePlan = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!selectedClinic) return;
-    
-    setIsSubmitting(true);
+  const handleToggleNto = async () => {
+    if (!profile?.id || ntoSaving) return;
+    const nextValue = !isNtoAvailable;
+    setNtoSaving(true);
+    setIsNtoAvailable(nextValue);
+
     const { error } = await supabase
-      .from("tutor_clinics")
-      .update({ clinic_plan: clinicPlan })
-      .eq("id", selectedClinic.id);
+      .from("profiles")
+      .update({ is_nto_available: nextValue })
+      .eq("id", profile.id);
 
-    setIsSubmitting(false);
+    setNtoSaving(false);
+
     if (error) {
-      toast.error("Gagal menyimpan rencana klinik: " + error.message);
-    } else {
-      toast.success("Rencana klinik berhasil disimpan!");
-      setIsPlanModalOpen(false);
-      fetchClinics();
+      setIsNtoAvailable(!nextValue);
+      toast.error(
+        error.message?.includes("is_nto_available")
+          ? "Jalankan migrasi SQL clinic-and-nto-enhancements.sql terlebih dahulu."
+          : "Gagal memperbarui status NTO: " + error.message
+      );
+      return;
     }
+
+    await refreshProfile();
+    toast.success(
+      nextValue
+        ? "Status NTO Aktif! Anda siap menerima Klinik Tutor Online."
+        : "Status NTO dinonaktifkan."
+    );
   };
 
-  const handleSaveReport = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!selectedClinic) return;
-    
-    setIsSubmitting(true);
-    const { error } = await supabase
-      .from("tutor_clinics")
-      .update({ 
-        clinic_report: clinicReport,
-        status: "completed"
-      })
-      .eq("id", selectedClinic.id);
+  const stats = useMemo(() => {
+    const active = clinics.filter((c) => c.status === "pending" || c.status === "approved");
+    return {
+      active: active.length,
+      online: active.filter((c) => c.is_online).length,
+      offline: active.filter((c) => !c.is_online).length,
+      completed: clinics.filter((c) => c.status === "completed").length,
+    };
+  }, [clinics]);
 
-    setIsSubmitting(false);
-    if (error) {
-      toast.error("Gagal menyelesaikan klinik: " + error.message);
-    } else {
-      toast.success("Klinik berhasil diselesaikan!");
-      setIsReportModalOpen(false);
-      fetchClinics();
-    }
+  const filteredClinics = useMemo(() => {
+    return clinics.filter((c) => {
+      if (activeTab === "aktif" && c.status !== "pending" && c.status !== "approved")
+        return false;
+      if (activeTab === "selesai" && c.status !== "completed" && c.status !== "rejected")
+        return false;
+      if (modeFilter === "online" && !c.is_online) return false;
+      if (modeFilter === "offline" && c.is_online) return false;
+      return true;
+    });
+  }, [clinics, activeTab, modeFilter]);
+
+  const handleOpenEdit = (clinic: any) => {
+    setSelectedClinic(clinic);
+    setClinicPlan(clinic.clinic_plan || "");
+    setClinicReport(clinic.clinic_report || "");
+    setClinicStatus(clinic.status);
+    setIsEditModalOpen(true);
   };
+
+  const handleOpenBanner = (clinic: any) => {
+    setSelectedClinic(clinic);
+    setBannerUrl(clinic.banner_url || "");
+    setIsBannerModalOpen(true);
+  };
+
   const handleSaveBanner = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedClinic) return;
-    
     setIsSubmitting(true);
     const { error } = await supabase
       .from("tutor_clinics")
@@ -125,150 +198,374 @@ export default function TutorKlinikPage() {
       .eq("id", selectedClinic.id);
 
     setIsSubmitting(false);
-
     if (error) {
-      toast.error(error.message);
+      toast.error("Gagal memperbarui sampul: " + error.message);
     } else {
-      toast.success("Banner berhasil diubah!");
+      toast.success("Sampul Klinik berhasil diperbarui!");
       setIsBannerModalOpen(false);
-      fetchClinics();
+      await fetchData();
+    }
+  };
+
+  const handleSaveEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedClinic) return;
+    setIsSubmitting(true);
+    const { error } = await supabase
+      .from("tutor_clinics")
+      .update({
+        clinic_plan: clinicPlan,
+        clinic_report: clinicReport,
+        status: clinicStatus,
+      })
+      .eq("id", selectedClinic.id);
+
+    setIsSubmitting(false);
+    if (error) {
+      toast.error("Gagal menyimpan perubahan: " + error.message);
+    } else {
+      toast.success("Rencana dan Laporan Klinik berhasil diperbarui!");
+      setIsEditModalOpen(false);
+      await fetchData();
     }
   };
 
   return (
-    <div className="p-6 md:p-10 max-w-7xl mx-auto space-y-8">
-      <div>
-        <h1 className="text-3xl font-black text-slate-900">Klinik Tanya Tutor</h1>
-        <p className="text-slate-500 font-medium">Jadwal klinik yang ditugaskan kepada Anda.</p>
+    <div className="space-y-6 font-sans pb-20">
+      {/* Header & NTO Toggle Banner */}
+      <div className="bg-gradient-to-br from-slate-900 via-indigo-950 to-slate-900 rounded-3xl p-6 sm:p-8 text-white shadow-lg flex flex-col lg:flex-row lg:items-center justify-between gap-6">
+        <div>
+          <h1 className="text-2xl sm:text-3xl font-black tracking-tight">Klinik Tanya Tutor</h1>
+          <p className="text-slate-300 text-sm font-medium mt-1">
+            Kelola jadwal Klinik Offline Cabang &amp; Online (NTO), rencana ajar, dan laporan sesi.
+          </p>
+        </div>
+
+        {/* NTO Inline Switcher */}
+        <div className="bg-white/10 backdrop-blur-md border border-white/15 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center gap-4">
+          <div className="flex items-center gap-3">
+            <div
+              className={cn(
+                "w-11 h-11 rounded-xl flex items-center justify-center shrink-0",
+                isNtoAvailable
+                  ? "bg-emerald-500/25 text-emerald-300 border border-emerald-400/40"
+                  : "bg-white/10 text-slate-300"
+              )}
+            >
+              <Radio className={cn("w-5 h-5", isNtoAvailable && "animate-pulse")} />
+            </div>
+            <div>
+              <p className="text-[11px] font-black uppercase tracking-wider text-indigo-200">
+                Status Klinik Online (NTO)
+              </p>
+              <p className="text-sm font-black">
+                {isNtoAvailable ? "Aktif (Siap NTO)" : "Nonaktif"}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              disabled={ntoSaving}
+              onClick={handleToggleNto}
+              className={cn(
+                "relative inline-flex h-8 w-16 items-center rounded-full p-1 transition-colors cursor-pointer",
+                isNtoAvailable ? "bg-emerald-500" : "bg-slate-600"
+              )}
+            >
+              <span
+                className={cn(
+                  "inline-flex h-6 w-6 transform items-center justify-center rounded-full bg-white shadow transition-transform",
+                  isNtoAvailable ? "translate-x-8" : "translate-x-0"
+                )}
+              >
+                {ntoSaving && <Loader2 className="w-3.5 h-3.5 animate-spin text-indigo-600" />}
+              </span>
+            </button>
+
+            <Link
+              href="/tutor/settings"
+              className="p-2 rounded-xl bg-white/10 hover:bg-white/20 text-white transition-colors"
+              title="Buka Pengaturan Akun"
+            >
+              <Settings className="w-4 h-4" />
+            </Link>
+          </div>
+        </div>
       </div>
 
+      {/* KPI Strip */}
+      <div className="grid grid-cols-2 md:grid-cols-4 gap-3 sm:gap-4">
+        <div className="bg-white rounded-2xl p-4 border border-slate-200 shadow-xs">
+          <p className="text-[11px] font-black uppercase tracking-wider text-slate-400">
+            Sesi Aktif
+          </p>
+          <p className="text-2xl font-black text-slate-900 mt-1">{stats.active}</p>
+        </div>
+        <div className="bg-white rounded-2xl p-4 border border-slate-200 shadow-xs">
+          <p className="text-[11px] font-black uppercase tracking-wider text-indigo-600">
+            Online (NTO)
+          </p>
+          <p className="text-2xl font-black text-slate-900 mt-1">{stats.online}</p>
+        </div>
+        <div className="bg-white rounded-2xl p-4 border border-slate-200 shadow-xs">
+          <p className="text-[11px] font-black uppercase tracking-wider text-teal-600">
+            Offline Cabang
+          </p>
+          <p className="text-2xl font-black text-slate-900 mt-1">{stats.offline}</p>
+        </div>
+        <div className="bg-white rounded-2xl p-4 border border-slate-200 shadow-xs">
+          <p className="text-[11px] font-black uppercase tracking-wider text-emerald-600">
+            Selesai
+          </p>
+          <p className="text-2xl font-black text-slate-900 mt-1">{stats.completed}</p>
+        </div>
+      </div>
+
+      {/* Filter Bar */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="flex items-center gap-2 border-b border-slate-200 sm:border-b-0">
+          <button
+            type="button"
+            onClick={() => setActiveTab("aktif")}
+            className={cn(
+              "px-5 py-2.5 rounded-xl font-black text-sm transition-all",
+              activeTab === "aktif"
+                ? "bg-[#108B96] text-white shadow-sm"
+                : "bg-white text-slate-600 border border-slate-200 hover:bg-slate-50"
+            )}
+          >
+            Sesi Mendatang ({stats.active})
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab("selesai")}
+            className={cn(
+              "px-5 py-2.5 rounded-xl font-black text-sm transition-all",
+              activeTab === "selesai"
+                ? "bg-slate-900 text-white shadow-sm"
+                : "bg-white text-slate-600 border border-slate-200 hover:bg-slate-50"
+            )}
+          >
+            Riwayat Selesai ({stats.completed})
+          </button>
+        </div>
+
+        <div className="flex items-center gap-1 bg-white border border-slate-200 p-1 rounded-xl self-start sm:self-auto">
+          {(
+            [
+              { id: "all", label: "Semua Mode" },
+              { id: "online", label: "Online NTO" },
+              { id: "offline", label: "Offline" },
+            ] as const
+          ).map((m) => (
+            <button
+              key={m.id}
+              type="button"
+              onClick={() => setModeFilter(m.id)}
+              className={cn(
+                "px-3 py-1.5 rounded-lg text-xs font-bold transition-all",
+                modeFilter === m.id
+                  ? "bg-slate-900 text-white"
+                  : "text-slate-500 hover:text-slate-800"
+              )}
+            >
+              {m.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Clinic Cards */}
       {loading ? (
-        <div className="p-10 flex justify-center"><Loader2 className="w-8 h-8 animate-spin text-blue-500" /></div>
-      ) : clinics.length === 0 ? (
-        <div className="p-10 text-center bg-white rounded-2xl border border-dashed border-slate-300">
-          <BookOpen className="w-10 h-10 text-slate-300 mx-auto mb-3" />
-          <p className="text-slate-500 font-medium">Belum ada jadwal klinik untuk Anda.</p>
+        <div className="py-12 flex justify-center">
+          <CenterLoader size="md" />
+        </div>
+      ) : filteredClinics.length === 0 ? (
+        <div className="text-center py-16 bg-white rounded-3xl border border-dashed border-slate-200">
+          <BookOpen className="w-12 h-12 text-slate-300 mx-auto mb-3" />
+          <h3 className="text-lg font-bold text-slate-700">Tidak Ada Jadwal Klinik</h3>
+          <p className="text-slate-500 text-sm">
+            {activeTab === "aktif"
+              ? "Belum ada jadwal klinik aktif untuk Anda."
+              : "Belum ada riwayat klinik selesai."}
+          </p>
         </div>
       ) : (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-          {clinics.map(clinic => {
-            const isCompleted = clinic.status === 'completed';
-            
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+          {filteredClinics.map((clinic) => {
+            const parts = participantsByClinic[clinic.id] || [];
+            const totalParticipants =
+              (clinic.student_id ? 1 : 0) +
+              parts.filter((p) => p.student_id !== clinic.student_id).length;
+
             return (
-              <Card key={clinic.id} className="p-6 flex flex-col h-full border border-slate-200 shadow-sm">
-                <div className="flex justify-between items-start mb-4">
-                  <div>
-                    <h3 className="font-black text-lg text-slate-900">{clinic.subject}</h3>
-                    <p className="text-slate-600 font-medium">{clinic.topic}</p>
+              <Card
+                key={clinic.id}
+                className="overflow-hidden border border-slate-200 flex flex-col hover:shadow-lg transition-all rounded-2xl bg-white"
+              >
+                <div
+                  className={cn(
+                    "h-32 relative flex flex-col justify-between p-4 group",
+                    clinic.banner_url
+                      ? "bg-slate-900"
+                      : clinic.is_online
+                      ? "bg-gradient-to-br from-indigo-700 to-blue-900"
+                      : "bg-gradient-to-br from-emerald-500 to-teal-700"
+                  )}
+                >
+                  {clinic.banner_url && (
+                    <img
+                      src={clinic.banner_url}
+                      alt={clinic.subject}
+                      className="w-full h-full object-cover absolute inset-0"
+                    />
+                  )}
+                  <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-black/30 to-black/15" />
+
+                  <div className="relative z-10 flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase bg-white/20 backdrop-blur-md text-white">
+                      {clinic.is_online ? (
+                        <>
+                          <Video className="w-3 h-3" /> Online NTO
+                        </>
+                      ) : (
+                        <>
+                          <Building className="w-3 h-3" /> {clinic.branch?.name || "Offline"}
+                        </>
+                      )}
+                    </span>
+
+                    <div className="flex items-center gap-1.5">
+                      {clinic.is_public ? (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black uppercase bg-emerald-400 text-emerald-950">
+                          <Globe className="w-3 h-3" /> Publik ({totalParticipants}/
+                          {clinic.max_participants || 5})
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black uppercase bg-black/40 text-white">
+                          <Lock className="w-3 h-3" /> Privat
+                        </span>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={() => handleOpenBanner(clinic)}
+                        className="p-1.5 rounded-lg bg-black/50 hover:bg-black/70 text-white"
+                        title="Ubah Sampul"
+                      >
+                        <ImageIcon className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
                   </div>
-                  <span className={`px-3 py-1 rounded-full text-xs font-bold border ${isCompleted ? 'bg-emerald-100 text-emerald-700 border-emerald-200' : 'bg-blue-100 text-blue-700 border-blue-200'}`}>
-                    {isCompleted ? 'Selesai' : 'Disetujui'}
-                  </span>
+
+                  <h3 className="text-white font-black text-lg relative z-10 line-clamp-1">
+                    {clinic.subject} — {clinic.topic}
+                  </h3>
                 </div>
 
-                <div className="bg-slate-50 p-4 rounded-xl border border-slate-100 mb-4 space-y-2">
-                  <div className="flex items-center justify-between text-sm">
+                <div className="p-5 flex-1 flex flex-col">
+                  <div className="flex flex-wrap items-center gap-2 mb-3">
+                    <span
+                      className={cn(
+                        "px-2.5 py-0.5 rounded-lg text-[10px] font-black uppercase tracking-wider",
+                        clinic.status === "approved"
+                          ? "bg-emerald-100 text-emerald-700"
+                          : clinic.status === "completed"
+                          ? "bg-blue-100 text-blue-700"
+                          : clinic.status === "pending"
+                          ? "bg-amber-100 text-amber-800"
+                          : "bg-rose-100 text-rose-700"
+                      )}
+                    >
+                      {clinic.status === "approved"
+                        ? "Disetujui"
+                        : clinic.status === "completed"
+                        ? "Selesai"
+                        : clinic.status === "pending"
+                        ? "Menunggu Operator"
+                        : "Ditolak"}
+                    </span>
+
+                    {clinic.created_by_role === "operator_les" && (
+                      <span className="px-2 py-0.5 rounded-lg text-[10px] font-black bg-purple-100 text-purple-700">
+                        Dibuat Operator
+                      </span>
+                    )}
+
+                    {clinic.rating && (
+                      <span className="flex items-center gap-1 text-xs font-black text-amber-600 bg-amber-50 px-2 py-0.5 rounded-lg">
+                        <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-500" />
+                        {clinic.rating}
+                      </span>
+                    )}
+                  </div>
+
+                  {clinic.help_needed && (
+                    <p className="text-slate-600 text-xs font-medium mb-4 bg-slate-50 p-3 rounded-xl border border-slate-100 line-clamp-2">
+                      &ldquo;{clinic.help_needed}&rdquo;
+                    </p>
+                  )}
+
+                  <div className="space-y-2 text-xs font-semibold text-slate-600 mb-4 flex-1">
+                    <div className="flex items-center gap-2">
+                      <Calendar className="w-4 h-4 text-slate-400" />
+                      {new Date(clinic.schedule_date).toLocaleDateString("id-ID", {
+                        weekday: "long",
+                        day: "numeric",
+                        month: "short",
+                        year: "numeric",
+                      })}
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <Clock className="w-4 h-4 text-slate-400" />
+                      {String(clinic.schedule_time).substring(0, 5)} WIB
+                    </div>
                     <div className="flex items-center gap-2">
                       <User className="w-4 h-4 text-slate-400" />
-                      <span className="font-medium text-slate-600">Siswa:</span>
+                      <span className="truncate">
+                        {clinic.student?.full_name || "Sesi Terbuka Publik"}
+                      </span>
                     </div>
-                    <span className="font-bold text-slate-900">{clinic.student?.full_name}</span>
+                    {clinic.is_public && (
+                      <div className="flex items-center gap-2">
+                        <Users className="w-4 h-4 text-emerald-500" />
+                        <span>
+                          {totalParticipants} peserta terdaftar
+                          {parts.length > 0 &&
+                            ` (${parts
+                              .slice(0, 2)
+                              .map((p) => p.student?.full_name)
+                              .filter(Boolean)
+                              .join(", ")}${parts.length > 2 ? "..." : ""})`}
+                        </span>
+                      </div>
+                    )}
                   </div>
-                  <div className="flex items-center justify-between text-sm">
-                    <div className="flex items-center gap-2">
-                      <MapPin className="w-4 h-4 text-slate-400" />
-                      <span className="font-medium text-slate-600">Cabang:</span>
-                    </div>
-                    <span className="font-bold text-slate-900">{clinic.branch?.name}</span>
-                  </div>
-                  
-                  <div className="flex items-center justify-between gap-4 text-sm pt-2 border-t border-slate-200/60 mt-2">
-                    <div className="flex items-center gap-1">
-                      <Calendar className="w-4 h-4 text-blue-500" />
-                      <span className="font-bold text-slate-700">{new Date(clinic.schedule_date).toLocaleDateString('id-ID')}</span>
-                    </div>
-                    <div className="flex items-center gap-1">
-                      <Clock className="w-4 h-4 text-amber-500" />
-                      <span className="font-bold text-slate-700">{clinic.schedule_time.substring(0, 5)}</span>
-                    </div>
-                    <div className="flex items-center gap-1">
-                      <Users className="w-4 h-4 text-indigo-500" />
-                      <span className="font-bold text-slate-700">{clinic.student_count} Siswa</span>
-                    </div>
-                  </div>
-                </div>
 
-                <div className="mb-4">
-                  <div className="text-xs font-bold text-slate-500 uppercase mb-1">Bantuan yang diminta:</div>
-                  <p className="text-sm text-slate-700">{clinic.help_needed}</p>
-                </div>
-
-                {isCompleted && clinic.rating && (
-                  <div className="mb-4 bg-amber-50 p-3 rounded-xl border border-amber-100 flex items-center justify-between">
-                    <span className="text-sm font-bold text-amber-800">Rating Siswa:</span>
-                    <div className="flex gap-1">
-                      {[1,2,3,4,5].map(star => (
-                        <Star key={star} className={`w-4 h-4 ${star <= clinic.rating ? 'fill-yellow-400 text-yellow-400' : 'fill-transparent text-slate-300'}`} />
-                      ))}
-                    </div>
-                  </div>
-                )}
-
-                <div className="mt-auto pt-4 border-t border-slate-100 flex flex-col gap-2">
-                  <Button
-                    onClick={() => {
-                      setSelectedClinic(clinic);
-                      setBannerUrl(clinic.banner_url || "");
-                      setIsBannerModalOpen(true);
-                    }}
-                    variant="ghost"
-                    className="w-full border border-slate-200 hover:bg-slate-50 text-slate-700"
-                  >
-                    <ImageIcon className="w-4 h-4 mr-2 text-slate-400" /> Ubah Banner
-                  </Button>
-                  {!isCompleted && (
-                    <>
-                      <Button 
-                        onClick={() => {
-                          setSelectedClinic(clinic);
-                          setClinicPlan(clinic.clinic_plan || "");
-                          setIsPlanModalOpen(true);
-                        }}
-                        variant="ghost" 
-                        className="w-full border-2 border-blue-200 text-blue-600 hover:bg-blue-50"
+                  <div className="space-y-2 pt-3 border-t border-slate-100">
+                    {clinic.is_online && clinic.status === "approved" && (
+                      <Button
+                        onClick={() => router.push(`/tutor/klinik/${clinic.id}/online`)}
+                        className="w-full bg-gradient-to-r from-indigo-600 to-blue-600 hover:from-indigo-700 hover:to-blue-700 text-white rounded-xl h-10 text-xs font-black shadow-md"
                       >
-                        <Edit3 className="w-4 h-4 mr-2" /> {clinic.clinic_plan ? "Ubah Rencana Klinik" : "Isi Rencana Klinik"}
+                        <Video className="w-4 h-4 mr-1.5" /> Masuk Ruang Klinik Online (NTO)
+                        <ArrowRight className="w-4 h-4 ml-1.5" />
                       </Button>
-                      <Button 
-                        onClick={() => {
-                          setSelectedClinic(clinic);
-                          setClinicReport(clinic.clinic_report || "");
-                          setIsReportModalOpen(true);
-                        }}
-                        className="w-full bg-emerald-500 hover:bg-emerald-600 text-white font-bold"
-                        disabled={!clinic.clinic_plan}
-                      >
-                        <CheckCircle2 className="w-4 h-4 mr-2" /> Selesaikan & Laporan
-                      </Button>
-                      {!clinic.clinic_plan && (
-                        <p className="text-[10px] text-center text-slate-400 font-medium">Isi rencana klinik terlebih dahulu untuk menyelesaikan.</p>
-                      )}
-                    </>
-                  )}
-                  
-                  {isCompleted && (
-                    <Button 
-                      onClick={() => {
-                        setSelectedClinic(clinic);
-                        setClinicReport(clinic.clinic_report || "");
-                        setIsReportModalOpen(true);
-                      }}
-                      variant="secondary"
-                      className="w-full"
+                    )}
+
+                    <Button
+                      onClick={() => handleOpenEdit(clinic)}
+                      variant={clinic.status === "completed" ? "ghost" : "secondary"}
+                      className="w-full font-bold rounded-xl h-10 text-xs border border-slate-200"
                     >
-                      Lihat Laporan Saya
+                      <Edit3 className="w-4 h-4 mr-2" />
+                      {clinic.status === "completed"
+                        ? "Lihat / Edit Laporan"
+                        : "Isi Rencana & Laporan"}
                     </Button>
-                  )}
+                  </div>
                 </div>
               </Card>
             );
@@ -276,80 +573,153 @@ export default function TutorKlinikPage() {
         </div>
       )}
 
-      {/* Plan Modal */}
-      <Modal isOpen={isPlanModalOpen} onClose={() => setIsPlanModalOpen(false)} title="Rencana Klinik">
-        <form onSubmit={handleSavePlan} className="space-y-4">
-          <div>
-            <label className="text-xs font-bold text-slate-500 mb-1 block">Apa rencana Anda untuk sesi ini?</label>
-            <textarea 
-              value={clinicPlan}
-              onChange={e => setClinicPlan(e.target.value)}
-              className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-blue-500 font-medium h-32 resize-none" 
-              placeholder="Contoh: Menggunakan metode A untuk menjelaskan konsep B..."
-              required
-            />
-          </div>
-          <div className="flex justify-end gap-3 pt-2">
-            <Button type="button" variant="ghost" onClick={() => setIsPlanModalOpen(false)}>Batal</Button>
-            <Button type="submit" disabled={isSubmitting} className="bg-blue-500 hover:bg-blue-600 text-white">Simpan Rencana</Button>
-          </div>
-        </form>
-      </Modal>
-
-      {/* Report Modal */}
-      <Modal isOpen={isReportModalOpen} onClose={() => setIsReportModalOpen(false)} title="Laporan Hasil Klinik">
-        <form onSubmit={handleSaveReport} className="space-y-4">
-          <div>
-            <label className="text-xs font-bold text-slate-500 mb-1 block">Laporan hasil pelaksanaan klinik</label>
-            <textarea 
-              value={clinicReport}
-              onChange={e => setClinicReport(e.target.value)}
-              disabled={selectedClinic?.status === 'completed'}
-              className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-emerald-500 font-medium h-32 resize-none disabled:opacity-70" 
-              placeholder="Contoh: Siswa sudah memahami konsep dengan baik, perlu latihan tambahan di bagian..."
-              required
-            />
-          </div>
-          {selectedClinic?.status !== 'completed' && (
-            <div className="bg-amber-50 p-3 rounded-lg border border-amber-200 text-sm text-amber-800">
-              <strong className="block mb-1">Perhatian!</strong>
-              Menyimpan laporan ini akan mengubah status klinik menjadi <strong>Selesai</strong> dan tidak dapat diubah lagi.
+      {/* Plan & Report Edit Modal */}
+      <Modal
+        isOpen={isEditModalOpen}
+        onClose={() => setIsEditModalOpen(false)}
+        title="Rencana & Laporan Klinik Tutor"
+        size="xl"
+      >
+        {selectedClinic && (
+          <form onSubmit={handleSaveEdit} className="space-y-5">
+            <div className="bg-slate-50 p-4 rounded-2xl border border-slate-200 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h4 className="font-black text-slate-900">
+                  {selectedClinic.subject} — {selectedClinic.topic}
+                </h4>
+                <span className="text-xs font-bold text-slate-500">
+                  {selectedClinic.is_online ? "Online NTO" : selectedClinic.branch?.name || "Offline"}
+                </span>
+              </div>
+              {selectedClinic.help_needed && (
+                <p className="text-xs text-slate-600">
+                  Catatan: &ldquo;{selectedClinic.help_needed}&rdquo;
+                </p>
+              )}
+              {(participantsByClinic[selectedClinic.id] || []).length > 0 && (
+                <div className="pt-2 border-t border-slate-200/70">
+                  <p className="text-[10px] font-black uppercase tracking-wider text-slate-500 mb-1">
+                    Peserta Terdaftar
+                  </p>
+                  <div className="flex flex-wrap gap-1.5">
+                    {(participantsByClinic[selectedClinic.id] || []).map((p) => (
+                      <span
+                        key={p.id}
+                        className="px-2.5 py-0.5 rounded-full bg-white border border-slate-200 text-xs font-bold text-slate-700"
+                      >
+                        {p.student?.full_name || "Siswa"}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
-          )}
-          <div className="flex justify-end gap-3 pt-2">
-            <Button type="button" variant="ghost" onClick={() => setIsReportModalOpen(false)}>Tutup</Button>
-            {selectedClinic?.status !== 'completed' && (
-              <Button type="submit" disabled={isSubmitting} className="bg-emerald-500 hover:bg-emerald-600 text-white">Selesaikan Klinik</Button>
-            )}
-          </div>
-        </form>
+
+            <div>
+              <label className="block text-xs font-black uppercase tracking-wider text-slate-500 mb-1.5">
+                Rencana Klinik (Pra-Sesi)
+              </label>
+              <textarea
+                rows={3}
+                value={clinicPlan}
+                onChange={(e) => setClinicPlan(e.target.value)}
+                placeholder="Tuliskan rencana pembahasan atau metode pengajaran..."
+                className="w-full p-3.5 rounded-2xl border border-slate-200 bg-white text-sm"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-black uppercase tracking-wider text-slate-500 mb-1.5">
+                Laporan Hasil Klinik (Pasca-Sesi)
+              </label>
+              <textarea
+                rows={4}
+                value={clinicReport}
+                onChange={(e) => setClinicReport(e.target.value)}
+                placeholder="Tuliskan ringkasan materi, pemahaman peserta, dan tindak lanjut..."
+                className="w-full p-3.5 rounded-2xl border border-slate-200 bg-white text-sm"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-black uppercase tracking-wider text-slate-500 mb-1.5">
+                Status Sesi Klinik
+              </label>
+              <select
+                value={clinicStatus}
+                onChange={(e) => setClinicStatus(e.target.value)}
+                className="w-full p-3 rounded-xl border border-slate-200 bg-white font-bold text-sm"
+              >
+                <option value="approved">Aktif / Disetujui</option>
+                <option value="completed">Selesai (Minta Penilaian Siswa)</option>
+              </select>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-3 border-t border-slate-100">
+              <Button type="button" variant="ghost" onClick={() => setIsEditModalOpen(false)}>
+                Batal
+              </Button>
+              <Button
+                type="submit"
+                loading={isSubmitting}
+                className="bg-[#108B96] hover:bg-[#0D747E] text-white rounded-xl font-black px-6"
+              >
+                Simpan Perubahan
+              </Button>
+            </div>
+          </form>
+        )}
       </Modal>
 
       {/* Banner Modal */}
-      <Modal isOpen={isBannerModalOpen} onClose={() => setIsBannerModalOpen(false)} title="Pilih Banner">
-        <form onSubmit={handleSaveBanner} className="space-y-4">
+      <Modal
+        isOpen={isBannerModalOpen}
+        onClose={() => setIsBannerModalOpen(false)}
+        title="Pilih Sampul Klinik Tutor"
+        size="lg"
+      >
+        <form onSubmit={handleSaveBanner} className="space-y-5">
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+            {CLINIC_BANNERS.map((url, idx) => (
+              <button
+                type="button"
+                key={idx}
+                onClick={() => setBannerUrl(url)}
+                className={cn(
+                  "h-24 rounded-xl overflow-hidden border-2 relative transition-all",
+                  bannerUrl === url
+                    ? "border-indigo-600 ring-2 ring-indigo-300"
+                    : "border-slate-200 hover:border-slate-400"
+                )}
+              >
+                <img src={url} alt={`Preset ${idx + 1}`} className="w-full h-full object-cover" />
+              </button>
+            ))}
+          </div>
+
           <div>
-            <label className="block text-sm font-bold text-slate-700 mb-1">Pilih Banner</label>
-            <select
-              className="w-full p-3 bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
+            <label className="block text-xs font-black uppercase tracking-wider text-slate-500 mb-1.5">
+              Atau Masukkan URL Gambar Sendiri
+            </label>
+            <input
+              type="url"
               value={bannerUrl}
               onChange={(e) => setBannerUrl(e.target.value)}
-            >
-              <option value="">-- Tanpa Banner --</option>
-              {PREDEFINED_BANNERS.map(b => (
-                <option key={b} value={`/banners/${b}`}>{b.replace('.png', '')}</option>
-              ))}
-            </select>
+              placeholder="https://..."
+              className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm"
+            />
           </div>
-          {bannerUrl && (
-            <div className="w-full aspect-video rounded-xl bg-slate-100 overflow-hidden relative">
-              <img src={bannerUrl} alt="Preview Banner" className="w-full h-full object-cover" />
-            </div>
-          )}
-          <div className="flex justify-end gap-3 pt-4">
-            <Button type="button" variant="ghost" onClick={() => setIsBannerModalOpen(false)}>Batal</Button>
-            <Button type="submit" className="bg-blue-600 hover:bg-blue-700 text-white" disabled={isSubmitting}>
-              {isSubmitting ? <Loader2 className="w-4 h-4 animate-spin" /> : "Simpan Banner"}
+
+          <div className="flex justify-end gap-2">
+            <Button type="button" variant="ghost" onClick={() => setIsBannerModalOpen(false)}>
+              Batal
+            </Button>
+            <Button
+              type="submit"
+              loading={isSubmitting}
+              className="bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-bold"
+            >
+              Simpan Sampul
             </Button>
           </div>
         </form>

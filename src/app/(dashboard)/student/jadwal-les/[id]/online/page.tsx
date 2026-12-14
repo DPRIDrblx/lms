@@ -613,6 +613,7 @@ function StudentOnlineClassStageInner({ params }: { params: Promise<{ id: string
             </div>
             <p className="text-[11px] text-slate-400 font-medium truncate">
               Tutor: {schedule.tutor?.full_name || "Tutor NIA"} • NIA Tutoring Online
+              {schedule.topic ? ` • Topik: ${schedule.topic}` : ""}
             </p>
           </div>
         </div>

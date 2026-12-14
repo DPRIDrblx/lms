@@ -245,7 +245,13 @@ export default function JadwalLesPage() {
                         </div>
                         
                         {schedule.description && (
-                          <p className="text-slate-500 text-[13px] font-medium mb-4 line-clamp-1">{schedule.description}</p>
+                          <p className="text-slate-500 text-[13px] font-medium mb-2 line-clamp-1">{schedule.description}</p>
+                        )}
+                        {schedule.topic && (
+                          <div className="flex items-center gap-1.5 text-[12px] font-bold text-indigo-700 bg-indigo-50/70 border border-indigo-100 px-2.5 py-1 rounded-lg mb-3 w-fit max-w-full">
+                            <BookOpen className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
+                            <span className="truncate">{schedule.topic}</span>
+                          </div>
                         )}
                         
                         <div className="flex flex-wrap items-center gap-2 mt-auto">
@@ -340,7 +346,13 @@ export default function JadwalLesPage() {
                     </div>
                     
                     {schedule.description && (
-                      <p className="text-slate-500 font-medium mb-4 line-clamp-1">{schedule.description}</p>
+                      <p className="text-slate-500 font-medium mb-2 line-clamp-1">{schedule.description}</p>
+                    )}
+                    {schedule.topic && (
+                      <div className="flex items-center gap-1.5 text-xs font-bold text-indigo-700 bg-indigo-50 border border-indigo-100 px-2.5 py-1 rounded-lg mb-3 w-fit max-w-full">
+                        <BookOpen className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
+                        <span className="truncate">{schedule.topic}</span>
+                      </div>
                     )}
                     
                     <div className="flex flex-wrap items-center gap-3 mt-auto">

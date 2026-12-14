@@ -18,15 +18,21 @@ import {
   Fingerprint,
   Pencil,
   X,
-  Building
+  Building,
+  Video,
+  Radio,
+  Loader2
 } from "lucide-react";
+import toast from "react-hot-toast";
 import { useState, useEffect } from "react";
 import { Badge } from "@/components/ui/badge";
 
 export default function SettingsPage() {
-  const { profile, signOut } = useAuth();
+  const { profile, signOut, refreshProfile } = useAuth();
   const supabase = createClient();
   const [copied, setCopied] = useState(false);
+  const [isNtoAvailable, setIsNtoAvailable] = useState(false);
+  const [ntoSaving, setNtoSaving] = useState(false);
 
   // Modals state
   const [isEditProfileOpen, setIsEditProfileOpen] = useState(false);
@@ -62,6 +68,7 @@ export default function SettingsPage() {
       setEditName(profile.full_name || "");
       setEditAvatar(profile.avatar_url || "");
       if (profile.branch_id) setSelectedBranch(profile.branch_id);
+      setIsNtoAvailable(Boolean(profile.is_nto_available));
     }
     const savedPrefs = localStorage.getItem("nia-user-prefs");
     if (savedPrefs) {
@@ -116,6 +123,37 @@ export default function SettingsPage() {
     } else {
       alert("Gagal menyimpan cabang");
     }
+  };
+
+  const handleToggleNto = async () => {
+    if (!profile?.id || ntoSaving) return;
+    const nextValue = !isNtoAvailable;
+    setNtoSaving(true);
+    setIsNtoAvailable(nextValue);
+
+    const { error } = await supabase
+      .from("profiles")
+      .update({ is_nto_available: nextValue })
+      .eq("id", profile.id);
+
+    setNtoSaving(false);
+
+    if (error) {
+      setIsNtoAvailable(!nextValue);
+      toast.error(
+        error.message?.includes("is_nto_available")
+          ? "Kolom database belum tersedia. Jalankan clinic-and-nto-enhancements.sql terlebih dahulu."
+          : "Gagal memperbarui status NTO: " + error.message
+      );
+      return;
+    }
+
+    await refreshProfile();
+    toast.success(
+      nextValue
+        ? "Status NTO Aktif! Anda siap menerima Klinik Tutor Online."
+        : "Status NTO dinonaktifkan."
+    );
   };
 
   const handleChangePassword = async (e: React.FormEvent) => {
@@ -302,6 +340,40 @@ export default function SettingsPage() {
               </button>
             </div>
           </div>
+
+          {profile?.role === "tutor" && (
+            <div className="bg-[var(--bg-secondary)] backdrop-blur-lg rounded-3xl overflow-hidden border border-[var(--border)] shadow-sm">
+              <div className="p-6 border-b border-[var(--border)]/50 bg-[var(--bg-tertiary)] flex items-center justify-between">
+                <h3 className="text-sm font-bold text-[var(--text-primary)] uppercase tracking-wider">Status NTO (Klinik Online)</h3>
+                <span className={`inline-flex items-center gap-1.5 text-[10px] px-2.5 py-0.5 rounded-full font-black uppercase ${isNtoAvailable ? "bg-emerald-100 text-emerald-700" : "bg-slate-200 text-slate-600"}`}>
+                  <Radio className="w-3 h-3" /> {isNtoAvailable ? "Aktif" : "Nonaktif"}
+                </span>
+              </div>
+              <div className="p-6 flex items-center justify-between gap-4">
+                <div className="flex items-center gap-4">
+                  <div className={`h-12 w-12 rounded-2xl border flex items-center justify-center shadow-sm ${isNtoAvailable ? "bg-emerald-50 border-emerald-200 text-emerald-600" : "bg-white/80 dark:bg-slate-800/80 border-[var(--border)] text-[var(--text-secondary)]"}`}>
+                    <Video className="h-5 w-5" />
+                  </div>
+                  <div className="text-left">
+                    <p className="text-[15px] font-bold text-[var(--text-primary)]">Ketersediaan Klinik Tutor Online (NTO)</p>
+                    <p className="text-xs font-medium text-[var(--text-secondary)] mt-0.5">
+                      Aktifkan agar siswa &amp; operator dapat memilih Anda untuk Klinik Tutor Online.
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={ntoSaving}
+                  onClick={handleToggleNto}
+                  className={`h-7 w-13 shrink-0 rounded-full p-1 transition-colors cursor-pointer disabled:opacity-60 ${isNtoAvailable ? "bg-emerald-500" : "bg-[var(--bg-tertiary)]"}`}
+                >
+                  <div className={`h-5 w-5 rounded-full bg-white shadow transition-transform flex items-center justify-center ${isNtoAvailable ? "translate-x-6" : ""}`}>
+                    {ntoSaving && <Loader2 className="w-3 h-3 animate-spin text-indigo-600" />}
+                  </div>
+                </button>
+              </div>
+            </div>
+          )}
 
           {profile?.role === "student" && (
             <div className="bg-[var(--bg-secondary)] backdrop-blur-lg rounded-3xl overflow-hidden border border-[var(--border)] shadow-sm">

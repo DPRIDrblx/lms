@@ -24,6 +24,7 @@ export interface Profile {
   is_hod?: boolean;
   is_hod_assistant?: boolean;
   is_assessment_head?: boolean;
+  is_nto_available?: boolean;
 }
 
 interface AuthContextType {

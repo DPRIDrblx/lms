@@ -526,9 +526,49 @@ export default function StudentScheduleDetail({ params }: { params: Promise<{ id
               
               {openSection === 'overview' && (
                 <div className="p-6 pt-0 border-t border-slate-100 animate-in slide-in-from-top-2 duration-300">
-                  <div className="bg-slate-50 p-5 rounded-2xl border border-slate-100 mb-6 mt-4">
-                    <p className="font-bold text-slate-800 text-lg mb-1 break-words">{schedule.topic || "Belum ada topik spesifik"}</p>
-                    {schedule.subtopic && <p className="text-slate-500 font-medium break-words">{schedule.subtopic}</p>}
+                  <div className="bg-slate-50 p-5 rounded-2xl border border-slate-100 mb-6 mt-4 space-y-3">
+                    <div>
+                      <span className="inline-block text-[10px] font-black uppercase tracking-wider text-indigo-600 bg-indigo-100 px-2.5 py-0.5 rounded-md mb-1.5">
+                        Topik Pokok
+                      </span>
+                      <p className="font-bold text-slate-800 text-lg break-words">
+                        {schedule.topic || "Belum ada topik spesifik"}
+                      </p>
+                    </div>
+
+                    {schedule.subtopic && (
+                      <div className="pt-2 border-t border-slate-200/70">
+                        <p className="text-[11px] font-black uppercase tracking-wider text-slate-500 mb-2">
+                          Subtopik yang Dipelajari
+                        </p>
+                        <div className="flex flex-wrap gap-2">
+                          {String(schedule.subtopic)
+                            .split(",")
+                            .map((s) => s.trim())
+                            .filter(Boolean)
+                            .map((sub, idx) => (
+                              <span
+                                key={idx}
+                                className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-white border border-indigo-200 text-indigo-800 text-xs font-bold shadow-xs"
+                              >
+                                <span className="w-1.5 h-1.5 rounded-full bg-indigo-500 shrink-0" />
+                                {sub}
+                              </span>
+                            ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {schedule.learning_objectives && (
+                      <div className="pt-2 border-t border-slate-200/70">
+                        <p className="text-[11px] font-black uppercase tracking-wider text-slate-500 mb-1">
+                          Tujuan Pembelajaran
+                        </p>
+                        <p className="text-sm text-slate-600 font-medium whitespace-pre-wrap">
+                          {schedule.learning_objectives}
+                        </p>
+                      </div>
+                    )}
                   </div>
 
                   {(schedule.meeting_link || schedule.material_link) && (

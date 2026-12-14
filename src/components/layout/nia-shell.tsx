@@ -23,6 +23,7 @@ export function NiaShell({ children }: { children: React.ReactNode }) {
       { name: "Jadwal Ajar", href: "/tutor/schedules", icon: BookOpen },
       { name: "Materi Modul", href: "/tutor/modules", icon: BookOpen },
       { name: "Klinik Tutor", href: "/tutor/klinik", icon: BookOpen },
+      { name: "Pengaturan Akun", href: "/tutor/settings", icon: Settings },
     ] : []),
     ...(profile?.role === "pengurus_nia" ? [
       { name: "Manajemen Materi", href: "/pengurus-nia/courses", icon: BookOpen },
