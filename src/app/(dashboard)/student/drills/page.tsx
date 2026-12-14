@@ -14,6 +14,7 @@ import {
 import toast from "react-hot-toast";
 import Link from "next/link";
 import { TUTORING_TOPICS, EducationLevel, Subject, Topic } from "@/lib/tutoring-topics";
+import { MathRenderer } from "@/components/ui/math-renderer";
 
 const getSubjectStyles = (name: string) => {
   const styles: Record<string, any> = {
@@ -749,9 +750,10 @@ export default function DrillsPage() {
                 <span className="bg-slate-100 text-slate-600 text-xs font-bold px-2 py-1 rounded border border-slate-200">{currentQ.subtopic}</span>
               </div>
               <div className="prose prose-slate max-w-none">
-                <p className="text-lg text-slate-800 leading-relaxed font-medium">
-                  {currentQ.question}
-                </p>
+                <MathRenderer
+                  htmlContent={currentQ.question}
+                  className="text-lg text-slate-800 leading-relaxed font-medium whitespace-pre-wrap"
+                />
               </div>
             </div>
 
@@ -776,9 +778,11 @@ export default function DrillsPage() {
                     >
                       {String.fromCharCode(65 + idx)}
                     </div>
-                    <span className={`font-medium ${isSelected ? 'text-blue-800' : 'text-slate-700'}`}>
-                      {opt}
-                    </span>
+                    <MathRenderer
+                      htmlContent={opt}
+                      inline
+                      className={`font-medium ${isSelected ? 'text-blue-800' : 'text-slate-700'}`}
+                    />
                   </button>
                 );
               })}
@@ -1018,7 +1022,10 @@ export default function DrillsPage() {
                     <span className="inline-block px-2 py-1 bg-slate-100 text-slate-600 text-[10px] font-bold rounded uppercase tracking-wider mb-2">
                       Soal {idx + 1} • {q.subtopic}
                     </span>
-                    <p className="font-bold text-slate-800 text-base leading-relaxed">{q.question}</p>
+                    <MathRenderer
+                      htmlContent={q.question}
+                      className="font-bold text-slate-800 text-base leading-relaxed whitespace-pre-wrap"
+                    />
                   </div>
                 </div>
 
@@ -1026,12 +1033,20 @@ export default function DrillsPage() {
                   <div className="grid sm:grid-cols-2 gap-4">
                     <div className={`p-4 rounded-xl border ${isCorrect ? 'bg-emerald-50 border-emerald-200' : 'bg-rose-50 border-rose-200'}`}>
                       <p className="text-[10px] font-bold uppercase tracking-wider mb-1 opacity-70">Jawaban Kamu</p>
-                      <p className={`font-semibold ${isCorrect ? 'text-emerald-700' : 'text-rose-700'}`}>{q.options[answers[idx]]}</p>
+                      <MathRenderer
+                        htmlContent={q.options[answers[idx]] || "-"}
+                        inline
+                        className={`font-semibold ${isCorrect ? 'text-emerald-700' : 'text-rose-700'}`}
+                      />
                     </div>
                     {!isCorrect && (
                       <div className="p-4 rounded-xl border bg-emerald-50 border-emerald-200">
                         <p className="text-[10px] font-bold uppercase tracking-wider mb-1 opacity-70 text-emerald-700">Kunci Jawaban</p>
-                        <p className="font-semibold text-emerald-700">{q.options[q.correctAnswer]}</p>
+                        <MathRenderer
+                          htmlContent={q.options[q.correctAnswer] || "-"}
+                          inline
+                          className="font-semibold text-emerald-700"
+                        />
                       </div>
                     )}
                   </div>
@@ -1041,7 +1056,10 @@ export default function DrillsPage() {
                       <BookA className="w-4 h-4 text-blue-600" />
                       <h4 className="text-sm font-bold text-blue-800 uppercase tracking-wider">Penjelasan Tutor</h4>
                     </div>
-                    <p className="text-sm text-slate-700 leading-relaxed">{q.explanation}</p>
+                    <MathRenderer
+                      htmlContent={q.explanation}
+                      className="text-sm text-slate-700 leading-relaxed whitespace-pre-wrap"
+                    />
                   </div>
                 </div>
               </div>
