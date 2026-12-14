@@ -13,6 +13,7 @@ import StudentLiveInteractions from '@/components/student/LiveClassInteractions'
 import { SessionLeaderboard } from '@/components/student/SessionLeaderboard';
 import toast from "react-hot-toast";
 import { cn } from "@/lib/utils";
+import { parseTopics } from "@/lib/tutoring-topics";
 
 const FEEDBACK_TAGS_GOOD = [
   "Tutor sangat interaktif",
@@ -527,14 +528,37 @@ export default function StudentScheduleDetail({ params }: { params: Promise<{ id
               {openSection === 'overview' && (
                 <div className="p-6 pt-0 border-t border-slate-100 animate-in slide-in-from-top-2 duration-300">
                   <div className="bg-slate-50 p-5 rounded-2xl border border-slate-100 mb-6 mt-4 space-y-3">
-                    <div>
-                      <span className="inline-block text-[10px] font-black uppercase tracking-wider text-indigo-600 bg-indigo-100 px-2.5 py-0.5 rounded-md mb-1.5">
-                        Topik Pokok
-                      </span>
-                      <p className="font-bold text-slate-800 text-lg break-words">
-                        {schedule.topic || "Belum ada topik spesifik"}
-                      </p>
-                    </div>
+                    {(() => {
+                      const topicList = parseTopics(schedule.topic);
+                      return (
+                        <div>
+                          <span className="inline-block text-[10px] font-black uppercase tracking-wider text-indigo-600 bg-indigo-100 px-2.5 py-0.5 rounded-md mb-1.5">
+                            {topicList.length > 1
+                              ? `Topik Pokok (${topicList.length} Topik)`
+                              : "Topik Pokok"}
+                          </span>
+                          {topicList.length > 1 ? (
+                            <div className="flex flex-wrap gap-2 mt-1">
+                              {topicList.map((topicName, idx) => (
+                                <span
+                                  key={idx}
+                                  className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-xl bg-white border border-indigo-200 text-slate-800 text-sm font-black shadow-xs"
+                                >
+                                  <span className="w-5 h-5 rounded-md bg-indigo-600 text-white text-[11px] font-black flex items-center justify-center shrink-0">
+                                    {idx + 1}
+                                  </span>
+                                  <span>{topicName}</span>
+                                </span>
+                              ))}
+                            </div>
+                          ) : (
+                            <p className="font-bold text-slate-800 text-lg break-words">
+                              {topicList[0] || "Belum ada topik spesifik"}
+                            </p>
+                          )}
+                        </div>
+                      );
+                    })()}
 
                     {schedule.subtopic && (
                       <div className="pt-2 border-t border-slate-200/70">

@@ -66,11 +66,59 @@ export default function OperatorKlinikPage() {
   // Detail Modal
   const [detailClinic, setDetailClinic] = useState<any>(null);
 
+  const getAuthHeaders = useCallback(async (): Promise<Record<string, string>> => {
+    const { data } = await supabase.auth.getSession();
+    const token = data?.session?.access_token;
+    return token ? { Authorization: `Bearer ${token}` } : {};
+  }, [supabase]);
+
+  const postClinicApi = useCallback(
+    async (body: Record<string, any>) => {
+      const headers = await getAuthHeaders();
+      const res = await fetch("/api/clinics", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...headers,
+        },
+        body: JSON.stringify(body),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        return { error: { message: json.error || "Gagal memproses klinik" } };
+      }
+      return { data: json, error: null };
+    },
+    [getAuthHeaders]
+  );
+
   const fetchData = useCallback(async () => {
     setLoading(true);
     try {
-      const [clinicRes, branchRes, tutorRes, studentRes] = await Promise.all([
-        supabase
+      const authHeaders = await getAuthHeaders();
+
+      const [clinicApiRes, branchRes, tutorRes, studentRes] = await Promise.all([
+        fetch("/api/clinics", { headers: authHeaders })
+          .then(async (r) => (r.ok ? r.json() : null))
+          .catch(() => null),
+        supabase.from("nia_branches").select("*").eq("is_active", true).order("name"),
+        fetch("/api/tutors", { headers: authHeaders })
+          .then((r) => (r.ok ? r.json() : null))
+          .catch(() => null),
+        fetch("/api/students", { headers: authHeaders })
+          .then((r) => (r.ok ? r.json() : null))
+          .catch(() => null),
+      ]);
+
+      if (clinicApiRes && Array.isArray(clinicApiRes.clinics)) {
+        const sorted = [...clinicApiRes.clinics].sort(
+          (a: any, b: any) =>
+            new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime()
+        );
+        setClinics(sorted);
+        setParticipantsByClinic(clinicApiRes.participantsByClinic || {});
+      } else {
+        const clinicRes = await supabase
           .from("tutor_clinics")
           .select(
             `
@@ -80,41 +128,75 @@ export default function OperatorKlinikPage() {
             branch:nia_branches(id, name)
           `
           )
-          .order("created_at", { ascending: false }),
-        supabase.from("nia_branches").select("*").eq("is_active", true).order("name"),
-        fetch("/api/tutors").then((r) => (r.ok ? r.json() : [])).catch(() => []),
-        fetch("/api/students").then((r) => (r.ok ? r.json() : [])).catch(() => []),
-      ]);
+          .order("created_at", { ascending: false });
 
-      if (clinicRes.data) {
-        setClinics(clinicRes.data);
-        const ids = clinicRes.data.map((c: any) => c.id);
-        if (ids.length > 0) {
-          const { data: parts, error: pErr } = await supabase
-            .from("tutor_clinic_participants")
-            .select(
-              "id, clinic_id, student_id, rating, created_at, student:profiles!tutor_clinic_participants_student_id_fkey(id, full_name)"
-            )
-            .in("clinic_id", ids);
+        if (clinicRes.data) {
+          setClinics(clinicRes.data);
+          const ids = clinicRes.data.map((c: any) => c.id);
+          if (ids.length > 0) {
+            const { data: parts, error: pErr } = await supabase
+              .from("tutor_clinic_participants")
+              .select(
+                "id, clinic_id, student_id, rating, created_at, student:profiles!tutor_clinic_participants_student_id_fkey(id, full_name)"
+              )
+              .in("clinic_id", ids);
 
-          if (!pErr && parts) {
-            const map: Record<string, any[]> = {};
-            parts.forEach((p: any) => {
-              if (!map[p.clinic_id]) map[p.clinic_id] = [];
-              map[p.clinic_id].push(p);
-            });
-            setParticipantsByClinic(map);
+            if (!pErr && parts) {
+              const map: Record<string, any[]> = {};
+              parts.forEach((p: any) => {
+                if (!map[p.clinic_id]) map[p.clinic_id] = [];
+                map[p.clinic_id].push(p);
+              });
+              setParticipantsByClinic(map);
+            }
           }
         }
       }
 
       if (branchRes.data) setBranches(branchRes.data);
-      if (Array.isArray(tutorRes)) setTutors(tutorRes);
-      if (Array.isArray(studentRes)) setStudents(studentRes);
+
+      if (Array.isArray(tutorRes) && tutorRes.length > 0) {
+        setTutors(tutorRes);
+      } else {
+        const fbTutorRes = await supabase
+          .from("profiles")
+          .select("id, full_name, avatar_url, is_nto_available")
+          .in("role", ["tutor", "guru_les"])
+          .order("full_name");
+
+        if (!fbTutorRes.error && fbTutorRes.data && fbTutorRes.data.length > 0) {
+          setTutors(
+            fbTutorRes.data.map((t: any) => ({
+              ...t,
+              is_nto_available: Boolean(t.is_nto_available),
+            }))
+          );
+        } else {
+          const fbTutorRes2 = await supabase
+            .from("profiles")
+            .select("id, full_name, avatar_url")
+            .in("role", ["tutor", "guru_les"])
+            .order("full_name");
+          if (fbTutorRes2.data) {
+            setTutors(fbTutorRes2.data.map((t: any) => ({ ...t, is_nto_available: false })));
+          }
+        }
+      }
+
+      if (Array.isArray(studentRes) && studentRes.length > 0) {
+        setStudents(studentRes);
+      } else {
+        const { data: fbStudents } = await supabase
+          .from("profiles")
+          .select("id, full_name, avatar_url, class_id")
+          .in("role", ["student", "sobat_nia"])
+          .order("full_name");
+        if (fbStudents) setStudents(fbStudents);
+      }
     } finally {
       setLoading(false);
     }
-  }, [supabase]);
+  }, [supabase, getAuthHeaders]);
 
   useEffect(() => {
     fetchData();
@@ -185,7 +267,7 @@ export default function OperatorKlinikPage() {
     }
 
     setIsSubmitting(true);
-    const { error } = await supabase.from("tutor_clinics").insert({
+    const payload = {
       branch_id: isOnline ? null : selectedBranch,
       student_id: selectedStudent || null,
       tutor_id: selectedTutor,
@@ -201,7 +283,12 @@ export default function OperatorKlinikPage() {
       max_participants: isPublic ? maxParticipants : 1,
       banner_url: bannerUrl.trim() || null,
       created_by_role: "operator_les",
-    });
+    };
+    let { error } = await supabase.from("tutor_clinics").insert(payload);
+    if (error) {
+      const apiRes = await postClinicApi({ action: "create", payload });
+      error = apiRes.error as any;
+    }
 
     setIsSubmitting(false);
 
@@ -229,10 +316,19 @@ export default function OperatorKlinikPage() {
 
   const handleUpdateStatus = async (id: string, newStatus: "approved" | "rejected" | "completed") => {
     setUpdatingId(id);
-    const { error } = await supabase
+    let { error } = await supabase
       .from("tutor_clinics")
       .update({ status: newStatus })
       .eq("id", id);
+
+    if (error) {
+      const apiRes = await postClinicApi({
+        action: "update_clinic",
+        clinicId: id,
+        updates: { status: newStatus },
+      });
+      error = apiRes.error as any;
+    }
 
     setUpdatingId(null);
 
@@ -253,7 +349,11 @@ export default function OperatorKlinikPage() {
   const handleDeleteClinic = async (id: string) => {
     if (!confirm("Hapus sesi Klinik Tutor ini secara permanen?")) return;
     setUpdatingId(id);
-    const { error } = await supabase.from("tutor_clinics").delete().eq("id", id);
+    let { error } = await supabase.from("tutor_clinics").delete().eq("id", id);
+    if (error) {
+      const apiRes = await postClinicApi({ action: "delete_clinic", clinicId: id });
+      error = apiRes.error as any;
+    }
     setUpdatingId(null);
 
     if (error) {

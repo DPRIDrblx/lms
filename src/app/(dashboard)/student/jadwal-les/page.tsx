@@ -14,6 +14,7 @@ import { useTheme } from "@/lib/theme-context";
 import { cn } from "@/lib/utils";
 import { DateSlider, DateItem } from "@/components/ui/date-slider";
 import { LeaderboardWidget } from "@/components/student/LeaderboardWidget";
+import { parseTopics } from "@/lib/tutoring-topics";
 
 const THEME_STYLES: Record<string, string> = {
   ocean_blue: "from-blue-600 via-blue-500 to-cyan-500",
@@ -247,12 +248,20 @@ export default function JadwalLesPage() {
                         {schedule.description && (
                           <p className="text-slate-500 text-[13px] font-medium mb-2 line-clamp-1">{schedule.description}</p>
                         )}
-                        {schedule.topic && (
-                          <div className="flex items-center gap-1.5 text-[12px] font-bold text-indigo-700 bg-indigo-50/70 border border-indigo-100 px-2.5 py-1 rounded-lg mb-3 w-fit max-w-full">
-                            <BookOpen className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
-                            <span className="truncate">{schedule.topic}</span>
-                          </div>
-                        )}
+                        {schedule.topic && (() => {
+                          const topics = parseTopics(schedule.topic);
+                          return (
+                            <div className="flex flex-wrap items-center gap-1.5 text-[12px] font-bold text-indigo-700 bg-indigo-50/70 border border-indigo-100 px-2.5 py-1 rounded-lg mb-3 w-fit max-w-full">
+                              <BookOpen className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
+                              <span className="truncate max-w-[230px]">{topics[0] || schedule.topic}</span>
+                              {topics.length > 1 && (
+                                <span className="px-1.5 py-0.5 rounded bg-indigo-600 text-white text-[10px] font-black shrink-0">
+                                  +{topics.length - 1} topik
+                                </span>
+                              )}
+                            </div>
+                          );
+                        })()}
                         
                         <div className="flex flex-wrap items-center gap-2 mt-auto">
                           <div className="flex items-center gap-1.5 text-[12px] font-bold text-slate-600 bg-slate-50 px-2.5 py-1.5 rounded-[8px] border border-slate-200">
@@ -348,12 +357,20 @@ export default function JadwalLesPage() {
                     {schedule.description && (
                       <p className="text-slate-500 font-medium mb-2 line-clamp-1">{schedule.description}</p>
                     )}
-                    {schedule.topic && (
-                      <div className="flex items-center gap-1.5 text-xs font-bold text-indigo-700 bg-indigo-50 border border-indigo-100 px-2.5 py-1 rounded-lg mb-3 w-fit max-w-full">
-                        <BookOpen className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
-                        <span className="truncate">{schedule.topic}</span>
-                      </div>
-                    )}
+                    {schedule.topic && (() => {
+                      const topics = parseTopics(schedule.topic);
+                      return (
+                        <div className="flex flex-wrap items-center gap-1.5 text-xs font-bold text-indigo-700 bg-indigo-50 border border-indigo-100 px-2.5 py-1 rounded-lg mb-3 w-fit max-w-full">
+                          <BookOpen className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
+                          <span className="truncate max-w-[260px]">{topics[0] || schedule.topic}</span>
+                          {topics.length > 1 && (
+                            <span className="px-1.5 py-0.5 rounded bg-indigo-600 text-white text-[10px] font-black shrink-0">
+                              +{topics.length - 1} topik
+                            </span>
+                          )}
+                        </div>
+                      );
+                    })()}
                     
                     <div className="flex flex-wrap items-center gap-3 mt-auto">
                       <div className="flex items-center gap-1.5 text-sm font-bold text-slate-600 bg-white px-3 py-1.5 rounded-lg border border-slate-200">

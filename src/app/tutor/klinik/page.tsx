@@ -67,55 +67,95 @@ export default function TutorKlinikPage() {
   const [isBannerModalOpen, setIsBannerModalOpen] = useState(false);
   const [bannerUrl, setBannerUrl] = useState("");
 
+  const getAuthHeaders = useCallback(async (): Promise<Record<string, string>> => {
+    const { data } = await supabase.auth.getSession();
+    const token = data?.session?.access_token;
+    return token ? { Authorization: `Bearer ${token}` } : {};
+  }, [supabase]);
+
+  const postClinicApi = useCallback(
+    async (body: Record<string, any>) => {
+      const headers = await getAuthHeaders();
+      const res = await fetch("/api/clinics", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...headers,
+        },
+        body: JSON.stringify(body),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        return { error: { message: json.error || "Gagal memperbarui klinik" } };
+      }
+      return { data: json, error: null };
+    },
+    [getAuthHeaders]
+  );
+
   const fetchData = useCallback(async () => {
     if (!profile?.id) return;
     setLoading(true);
 
-    const [clinicRes, ntoRes] = await Promise.all([
-      supabase
-        .from("tutor_clinics")
-        .select(
-          `
-          *,
-          student:profiles!tutor_clinics_student_id_fkey(id, full_name, avatar_url),
-          branch:nia_branches(id, name)
-        `
-        )
-        .eq("tutor_id", profile.id)
-        .order("schedule_date", { ascending: true })
-        .order("schedule_time", { ascending: true }),
-      supabase.from("profiles").select("is_nto_available").eq("id", profile.id).single(),
-    ]);
+    try {
+      const authHeaders = await getAuthHeaders();
 
-    if (!ntoRes.error && ntoRes.data) {
-      setIsNtoAvailable(Boolean((ntoRes.data as any).is_nto_available));
-    } else {
-      setIsNtoAvailable(Boolean(profile.is_nto_available));
-    }
+      const [clinicApiRes, ntoRes] = await Promise.all([
+        fetch("/api/clinics", { headers: authHeaders })
+          .then(async (r) => (r.ok ? r.json() : null))
+          .catch(() => null),
+        supabase.from("profiles").select("is_nto_available").eq("id", profile.id).single(),
+      ]);
 
-    if (clinicRes.data) {
-      setClinics(clinicRes.data);
-      const ids = clinicRes.data.map((c: any) => c.id);
-      if (ids.length > 0) {
-        const { data: parts, error: partErr } = await supabase
-          .from("tutor_clinic_participants")
+      if (!ntoRes.error && ntoRes.data) {
+        setIsNtoAvailable(Boolean((ntoRes.data as any).is_nto_available));
+      } else {
+        setIsNtoAvailable(Boolean(profile.is_nto_available));
+      }
+
+      if (clinicApiRes && Array.isArray(clinicApiRes.clinics)) {
+        setClinics(clinicApiRes.clinics);
+        setParticipantsByClinic(clinicApiRes.participantsByClinic || {});
+      } else {
+        const clinicRes = await supabase
+          .from("tutor_clinics")
           .select(
-            "id, clinic_id, student_id, rating, created_at, student:profiles!tutor_clinic_participants_student_id_fkey(id, full_name)"
+            `
+            *,
+            student:profiles!tutor_clinics_student_id_fkey(id, full_name, avatar_url),
+            branch:nia_branches(id, name)
+          `
           )
-          .in("clinic_id", ids);
+          .eq("tutor_id", profile.id)
+          .order("schedule_date", { ascending: true })
+          .order("schedule_time", { ascending: true });
 
-        if (!partErr && parts) {
-          const map: Record<string, any[]> = {};
-          parts.forEach((p: any) => {
-            if (!map[p.clinic_id]) map[p.clinic_id] = [];
-            map[p.clinic_id].push(p);
-          });
-          setParticipantsByClinic(map);
+        if (clinicRes.data) {
+          setClinics(clinicRes.data);
+          const ids = clinicRes.data.map((c: any) => c.id);
+          if (ids.length > 0) {
+            const { data: parts, error: partErr } = await supabase
+              .from("tutor_clinic_participants")
+              .select(
+                "id, clinic_id, student_id, rating, created_at, student:profiles!tutor_clinic_participants_student_id_fkey(id, full_name)"
+              )
+              .in("clinic_id", ids);
+
+            if (!partErr && parts) {
+              const map: Record<string, any[]> = {};
+              parts.forEach((p: any) => {
+                if (!map[p.clinic_id]) map[p.clinic_id] = [];
+                map[p.clinic_id].push(p);
+              });
+              setParticipantsByClinic(map);
+            }
+          }
         }
       }
+    } finally {
+      setLoading(false);
     }
-    setLoading(false);
-  }, [profile?.id, profile?.is_nto_available, supabase]);
+  }, [profile?.id, profile?.is_nto_available, supabase, getAuthHeaders]);
 
   useEffect(() => {
     fetchData();
@@ -192,10 +232,19 @@ export default function TutorKlinikPage() {
     e.preventDefault();
     if (!selectedClinic) return;
     setIsSubmitting(true);
-    const { error } = await supabase
+    let { error } = await supabase
       .from("tutor_clinics")
       .update({ banner_url: bannerUrl || null })
       .eq("id", selectedClinic.id);
+
+    if (error) {
+      const apiRes = await postClinicApi({
+        action: "update_clinic",
+        clinicId: selectedClinic.id,
+        updates: { banner_url: bannerUrl || null },
+      });
+      error = apiRes.error as any;
+    }
 
     setIsSubmitting(false);
     if (error) {
@@ -211,14 +260,24 @@ export default function TutorKlinikPage() {
     e.preventDefault();
     if (!selectedClinic) return;
     setIsSubmitting(true);
-    const { error } = await supabase
+    const updates = {
+      clinic_plan: clinicPlan,
+      clinic_report: clinicReport,
+      status: clinicStatus,
+    };
+    let { error } = await supabase
       .from("tutor_clinics")
-      .update({
-        clinic_plan: clinicPlan,
-        clinic_report: clinicReport,
-        status: clinicStatus,
-      })
+      .update(updates)
       .eq("id", selectedClinic.id);
+
+    if (error) {
+      const apiRes = await postClinicApi({
+        action: "update_clinic",
+        clinicId: selectedClinic.id,
+        updates,
+      });
+      error = apiRes.error as any;
+    }
 
     setIsSubmitting(false);
     if (error) {

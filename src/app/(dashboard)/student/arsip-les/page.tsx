@@ -35,6 +35,7 @@ import { SessionLeaderboard } from "@/components/student/SessionLeaderboard";
 import toast from "react-hot-toast";
 import { useTheme } from "@/lib/theme-context";
 import { cn } from "@/lib/utils";
+import { parseTopics } from "@/lib/tutoring-topics";
 
 interface SessionStats {
   myStars: number;
@@ -67,47 +68,116 @@ export default function ArsipLesPage() {
       setLoading(false);
       return;
     }
-    if (!profile.class_id) {
-      setLoading(false);
-      return;
-    }
 
     setLoading(true);
     try {
-      // Query matching class_id OR target_class_ids containing profile.class_id
-      let schedData: any[] | null = null;
-      const { data: orData, error: orError } = await supabase
-        .from("center_schedules")
-        .select(
-          "*, tutor:tutor_id(full_name, avatar_url), branch:branch_id(name), room:room_id(room_number)"
-        )
-        .or(`class_id.eq.${profile.class_id},target_class_ids.cs.{${profile.class_id}}`)
-        .order("schedule_time", { ascending: false });
+      const safeSelectSchedules = async (applyFilter: (q: any) => any): Promise<any[]> => {
+        const selects = [
+          "*, tutor:tutor_id(full_name, avatar_url), branch:branch_id(name), room:room_id(room_number)",
+          "*, tutor:tutor_id(full_name, avatar_url), branch:branch_id(name)",
+          "*",
+        ];
 
-      if (orError) {
-        const { data: fbData } = await supabase
-          .from("center_schedules")
-          .select(
-            "*, tutor:tutor_id(full_name, avatar_url), branch:branch_id(name), room:room_id(room_number)"
-          )
-          .eq("class_id", profile.class_id)
-          .order("schedule_time", { ascending: false });
-        schedData = fbData;
-      } else {
-        schedData = orData;
+        for (const sel of selects) {
+          try {
+            const q = applyFilter(supabase.from("center_schedules").select(sel));
+            const { data, error } = await q;
+            if (!error && Array.isArray(data)) {
+              return data;
+            }
+          } catch {
+            // try simpler select
+          }
+        }
+        return [];
+      };
+
+      // Always fetch student's attendances first so even old sessions from previous classes appear
+      const { data: allStudentAttData } = await supabase
+        .from("center_schedule_attendances")
+        .select("*")
+        .eq("student_id", profile.id);
+
+      const mergedMap = new Map<string, any>();
+
+      if (profile.class_id) {
+        const [byTarget, byClass] = await Promise.all([
+          safeSelectSchedules((q) =>
+            q.contains("target_class_ids", [profile.class_id]).order("schedule_time", { ascending: false })
+          ),
+          safeSelectSchedules((q) =>
+            q.eq("class_id", profile.class_id).order("schedule_time", { ascending: false })
+          ),
+        ]);
+        [...byTarget, ...byClass].forEach((s) => {
+          if (s?.id) mergedMap.set(s.id, s);
+        });
       }
 
-      if (!schedData) {
-        setSchedules([]);
-        setLoading(false);
-        return;
+      const attendedIds: string[] = Array.from(
+        new Set<string>(
+          ((allStudentAttData || []) as any[])
+            .map((a) => a?.schedule_id)
+            .filter((v): v is string => typeof v === "string" && v.length > 0)
+        )
+      ).filter((id) => !mergedMap.has(id));
+
+      if (attendedIds.length > 0) {
+        const byAttendance = await safeSelectSchedules((q) =>
+          q.in("id", attendedIds).order("schedule_time", { ascending: false })
+        );
+        byAttendance.forEach((s) => {
+          if (s?.id) mergedMap.set(s.id, s);
+        });
+      }
+
+      let schedData = Array.from(mergedMap.values()).sort(
+        (a, b) => new Date(b.schedule_time).getTime() - new Date(a.schedule_time).getTime()
+      );
+
+      // Hydrate missing tutor/branch metadata if fallback plain select(*) was triggered
+      const needsTutorHydrate = schedData.some((s) => s.tutor_id && !s.tutor?.full_name);
+      const needsBranchHydrate = schedData.some((s) => s.branch_id && !s.branch?.name);
+
+      if (needsTutorHydrate || needsBranchHydrate) {
+        const { data: sessionData } = await supabase.auth.getSession();
+        const authHeaders: Record<string, string> = sessionData?.session?.access_token
+          ? { Authorization: `Bearer ${sessionData.session.access_token}` }
+          : {};
+
+        const tutorMap = new Map<string, any>();
+        if (needsTutorHydrate) {
+          const tutorList = await fetch("/api/tutors", { headers: authHeaders })
+            .then((r) => (r.ok ? r.json() : []))
+            .catch(() => []);
+          if (Array.isArray(tutorList)) {
+            tutorList.forEach((t: any) => tutorMap.set(t.id, t));
+          }
+        }
+
+        const branchMap = new Map<string, any>();
+        if (needsBranchHydrate) {
+          const { data: branches } = await supabase.from("nia_branches").select("id, name");
+          (branches || []).forEach((b: any) => branchMap.set(b.id, b));
+        }
+
+        schedData = schedData.map((s) => ({
+          ...s,
+          tutor: s.tutor || (s.tutor_id ? tutorMap.get(s.tutor_id) || null : null),
+          branch: s.branch || (s.branch_id ? branchMap.get(s.branch_id) || null : null),
+        }));
       }
 
       const today = new Date();
       today.setHours(0, 0, 0, 0);
-      const filtered = schedData.filter(
-        (s: any) => new Date(s.schedule_time) < today || s.status === "completed"
-      );
+      const filtered = schedData.filter((s: any) => {
+        const statusLower = (s.status || "").toLowerCase();
+        return (
+          new Date(s.schedule_time) < today ||
+          statusLower === "completed" ||
+          statusLower === "selesai"
+        );
+      });
 
       setSchedules(filtered);
 
@@ -117,31 +187,22 @@ export default function ArsipLesPage() {
         return;
       }
 
-      const [attRes, actRes] = await Promise.all([
-        supabase
-          .from("center_schedule_attendances")
-          .select("*")
-          .eq("student_id", profile.id)
-          .in("schedule_id", scheduleIds),
-        supabase
-          .from("session_cbt_packages")
-          .select("*")
-          .in("schedule_id", scheduleIds)
-          .in("status", ["active", "ended"])
-          .order("created_at", { ascending: true }),
-      ]);
+      const attMap: Record<string, any> = {};
+      (allStudentAttData || []).forEach((a: any) => {
+        attMap[a.schedule_id] = a;
+      });
+      setAttendances(attMap);
 
-      if (attRes.data) {
-        const attMap: Record<string, any> = {};
-        attRes.data.forEach((a: any) => {
-          attMap[a.schedule_id] = a;
-        });
-        setAttendances(attMap);
-      }
+      const { data: actData } = await supabase
+        .from("session_cbt_packages")
+        .select("*")
+        .in("schedule_id", scheduleIds)
+        .in("status", ["active", "ended"])
+        .order("created_at", { ascending: true });
 
       const actMap: Record<string, any[]> = {};
       const allPackageIds: string[] = [];
-      (actRes.data || []).forEach((pkg: any) => {
+      (actData || []).forEach((pkg: any) => {
         if (!actMap[pkg.schedule_id]) actMap[pkg.schedule_id] = [];
         actMap[pkg.schedule_id].push(pkg);
         allPackageIds.push(pkg.id);
@@ -487,18 +548,42 @@ export default function ArsipLesPage() {
                             WIB
                           </p>
 
-                          {schedule.topic && (
-                            <div className="mb-3 bg-indigo-50/70 border border-indigo-100 rounded-xl px-3 py-2">
-                              <p className="text-[11px] font-black text-indigo-800 truncate">
-                                Materi: {schedule.topic}
-                              </p>
-                              {schedule.subtopic && (
-                                <p className="text-[11px] text-indigo-600/90 font-medium truncate mt-0.5">
-                                  {schedule.subtopic}
-                                </p>
-                              )}
-                            </div>
-                          )}
+                          {schedule.topic && (() => {
+                            const topics = parseTopics(schedule.topic);
+                            return (
+                              <div className="mb-3 bg-indigo-50/70 border border-indigo-100 rounded-xl px-3 py-2">
+                                {topics.length > 1 ? (
+                                  <div className="flex flex-wrap items-center gap-1">
+                                    <span className="text-[10px] font-black uppercase text-indigo-700 mr-1">
+                                      Materi ({topics.length}):
+                                    </span>
+                                    {topics.slice(0, 3).map((t, i) => (
+                                      <span
+                                        key={i}
+                                        className="px-2 py-0.5 rounded-md bg-white border border-indigo-200 text-indigo-800 text-[10px] font-bold"
+                                      >
+                                        {t}
+                                      </span>
+                                    ))}
+                                    {topics.length > 3 && (
+                                      <span className="text-[10px] font-black text-indigo-600">
+                                        +{topics.length - 3} lagi
+                                      </span>
+                                    )}
+                                  </div>
+                                ) : (
+                                  <p className="text-[11px] font-black text-indigo-800 truncate">
+                                    Materi: {topics[0] || schedule.topic}
+                                  </p>
+                                )}
+                                {schedule.subtopic && (
+                                  <p className="text-[11px] text-indigo-600/90 font-medium truncate mt-0.5">
+                                    {schedule.subtopic}
+                                  </p>
+                                )}
+                              </div>
+                            );
+                          })()}
 
                           {/* Stars, Rank & Activities Pills */}
                           <div className="flex flex-wrap items-center gap-1.5 mt-auto pt-1">
@@ -601,12 +686,26 @@ export default function ArsipLesPage() {
                       <h3 className="text-xl text-slate-800 transition-colors font-black group-hover:text-indigo-700">
                         {schedule.title}
                       </h3>
-                      {schedule.topic && (
-                        <p className="text-indigo-600 font-bold text-sm mt-1">
-                          Topik: {schedule.topic}
-                          {schedule.subtopic ? ` — ${schedule.subtopic}` : ""}
-                        </p>
-                      )}
+                      {schedule.topic && (() => {
+                        const topics = parseTopics(schedule.topic);
+                        return (
+                          <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                            {topics.map((t, i) => (
+                              <span
+                                key={i}
+                                className="inline-flex items-center px-2.5 py-0.5 rounded-lg bg-indigo-50 border border-indigo-100 text-indigo-700 font-bold text-xs"
+                              >
+                                {topics.length > 1 ? `${i + 1}. ${t}` : `Topik: ${t}`}
+                              </span>
+                            ))}
+                            {schedule.subtopic && (
+                              <span className="text-slate-500 font-medium text-xs">
+                                — {schedule.subtopic}
+                              </span>
+                            )}
+                          </div>
+                        );
+                      })()}
 
                       <div className="flex flex-wrap items-center gap-2 mt-4">
                         <span className="flex items-center gap-1.5 text-xs font-bold text-slate-600 bg-slate-50 px-3 py-1.5 rounded-lg border border-slate-200">
@@ -819,15 +918,35 @@ export default function ArsipLesPage() {
                   {/* TAB 1: MATERI */}
                   {activeTab === "materi" && (
                     <div className="space-y-4">
-                      {selectedSchedule.topic ? (
+                      {selectedSchedule.topic ? (() => {
+                        const topics = parseTopics(selectedSchedule.topic);
+                        return (
                         <div className="bg-indigo-50/70 p-4 rounded-2xl border border-indigo-100 space-y-2.5">
                           <div>
                             <span className="text-[10px] font-black uppercase tracking-wider text-indigo-600">
-                              Topik Materi
+                              {topics.length > 1
+                                ? `Topik Materi (${topics.length} Topik)`
+                                : "Topik Materi"}
                             </span>
-                            <p className="font-black text-slate-800 text-base">
-                              {selectedSchedule.topic}
-                            </p>
+                            {topics.length > 1 ? (
+                              <div className="flex flex-wrap gap-2 mt-1.5">
+                                {topics.map((t, i) => (
+                                  <span
+                                    key={i}
+                                    className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-white border border-indigo-200 text-slate-800 text-sm font-black shadow-xs"
+                                  >
+                                    <span className="w-5 h-5 rounded-md bg-indigo-600 text-white text-[10px] font-black flex items-center justify-center">
+                                      {i + 1}
+                                    </span>
+                                    {t}
+                                  </span>
+                                ))}
+                              </div>
+                            ) : (
+                              <p className="font-black text-slate-800 text-base">
+                                {topics[0] || selectedSchedule.topic}
+                              </p>
+                            )}
                           </div>
                           {selectedSchedule.subtopic && (
                             <div>
@@ -861,7 +980,8 @@ export default function ArsipLesPage() {
                             </div>
                           )}
                         </div>
-                      ) : (
+                        );
+                      })() : (
                         <div className="bg-slate-50 p-4 rounded-2xl border border-slate-200 text-sm text-slate-500 font-medium">
                           {selectedSchedule.description ||
                             "Belum ada catatan topik khusus untuk sesi ini."}

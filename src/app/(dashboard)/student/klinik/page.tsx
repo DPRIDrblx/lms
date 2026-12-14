@@ -82,74 +82,143 @@ export default function KlinikTanyaTutorPage() {
   const [rescheduleDate, setRescheduleDate] = useState("");
   const [rescheduleTime, setRescheduleTime] = useState("");
 
+  const getAuthHeaders = useCallback(async (): Promise<Record<string, string>> => {
+    const { data } = await supabase.auth.getSession();
+    const token = data?.session?.access_token;
+    return token ? { Authorization: `Bearer ${token}` } : {};
+  }, [supabase]);
+
+  const postClinicApi = useCallback(
+    async (body: Record<string, any>) => {
+      const headers = await getAuthHeaders();
+      const res = await fetch("/api/clinics", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...headers,
+        },
+        body: JSON.stringify(body),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        return { error: { message: json.error || "Gagal memproses permintaan klinik" } };
+      }
+      return { data: json, error: null };
+    },
+    [getAuthHeaders]
+  );
+
   const fetchData = useCallback(async () => {
     if (!profile?.id) return;
     setLoading(true);
 
     try {
-      const [clinicRes, branchRes, tutorApiRes] = await Promise.all([
-        supabase
+      const authHeaders = await getAuthHeaders();
+
+      const [clinicApiRes, branchRes, tutorApiRes] = await Promise.all([
+        fetch("/api/clinics", { headers: authHeaders })
+          .then(async (r) => (r.ok ? r.json() : null))
+          .catch(() => null),
+        supabase.from("nia_branches").select("*").eq("is_active", true).order("name"),
+        fetch("/api/tutors", { headers: authHeaders })
+          .then((r) => (r.ok ? r.json() : null))
+          .catch(() => null),
+      ]);
+
+      if (clinicApiRes && Array.isArray(clinicApiRes.clinics)) {
+        setClinics(clinicApiRes.clinics);
+        setParticipantsByClinic(clinicApiRes.participantsByClinic || {});
+      } else {
+        // Fallback direct Supabase query
+        const clinicRes = await supabase
           .from("tutor_clinics")
           .select(
             `
             *,
-            tutor:profiles!tutor_clinics_tutor_id_fkey(id, full_name, avatar_url),
+            tutor:profiles!tutor_clinics_tutor_id_fkey(id, full_name, avatar_url, is_nto_available),
             student:profiles!tutor_clinics_student_id_fkey(id, full_name, avatar_url),
             branch:nia_branches(id, name)
           `
           )
           .order("schedule_date", { ascending: true })
-          .order("schedule_time", { ascending: true }),
-        supabase.from("nia_branches").select("*").eq("is_active", true).order("name"),
-        fetch("/api/tutors").then((r) => (r.ok ? r.json() : [])).catch(() => []),
-      ]);
+          .order("schedule_time", { ascending: true });
 
-      if (clinicRes.data) {
-        setClinics(clinicRes.data);
-
-        const clinicIds = clinicRes.data.map((c: any) => c.id);
-        if (clinicIds.length > 0) {
-          const { data: partData, error: partErr } = await supabase
-            .from("tutor_clinic_participants")
+        let clinicRows = clinicRes.data;
+        if (clinicRes.error) {
+          const simpleClinicRes = await supabase
+            .from("tutor_clinics")
             .select(
-              "id, clinic_id, student_id, rating, created_at, student:profiles!tutor_clinic_participants_student_id_fkey(id, full_name, avatar_url)"
+              `
+              *,
+              tutor:profiles!tutor_clinics_tutor_id_fkey(id, full_name, avatar_url),
+              student:profiles!tutor_clinics_student_id_fkey(id, full_name, avatar_url),
+              branch:nia_branches(id, name)
+            `
             )
-            .in("clinic_id", clinicIds);
+            .order("schedule_date", { ascending: true })
+            .order("schedule_time", { ascending: true });
+          clinicRows = simpleClinicRes.data;
+        }
 
-          if (!partErr && partData) {
-            const grouped: Record<string, any[]> = {};
-            partData.forEach((p: any) => {
-              if (!grouped[p.clinic_id]) grouped[p.clinic_id] = [];
-              grouped[p.clinic_id].push(p);
-            });
-            setParticipantsByClinic(grouped);
+        if (clinicRows) {
+          setClinics(clinicRows);
+          const clinicIds = clinicRows.map((c: any) => c.id);
+          if (clinicIds.length > 0) {
+            const { data: partData, error: partErr } = await supabase
+              .from("tutor_clinic_participants")
+              .select(
+                "id, clinic_id, student_id, rating, created_at, student:profiles!tutor_clinic_participants_student_id_fkey(id, full_name, avatar_url)"
+              )
+              .in("clinic_id", clinicIds);
+
+            if (!partErr && partData) {
+              const grouped: Record<string, any[]> = {};
+              partData.forEach((p: any) => {
+                if (!grouped[p.clinic_id]) grouped[p.clinic_id] = [];
+                grouped[p.clinic_id].push(p);
+              });
+              setParticipantsByClinic(grouped);
+            }
           }
         }
       }
 
       if (branchRes.data) {
         setBranches(branchRes.data);
-        if (profile.branch_id && !selectedBranch) {
-          setSelectedBranch(profile.branch_id);
-        }
+        setSelectedBranch((prev) => prev || profile.branch_id || branchRes.data[0]?.id || "");
       }
 
       if (Array.isArray(tutorApiRes) && tutorApiRes.length > 0) {
         setTutors(tutorApiRes);
       } else {
-        const { data: fbTutors } = await supabase
+        const fbRes = await supabase
           .from("profiles")
-          .select("id, full_name, avatar_url")
-          .eq("role", "tutor")
+          .select("id, full_name, avatar_url, is_nto_available")
+          .in("role", ["tutor", "guru_les"])
           .order("full_name");
-        if (fbTutors) {
-          setTutors(fbTutors.map((t: any) => ({ ...t, is_nto_available: false })));
+
+        if (!fbRes.error && fbRes.data && fbRes.data.length > 0) {
+          setTutors(
+            fbRes.data.map((t: any) => ({
+              ...t,
+              is_nto_available: Boolean(t.is_nto_available),
+            }))
+          );
+        } else {
+          const fbRes2 = await supabase
+            .from("profiles")
+            .select("id, full_name, avatar_url")
+            .in("role", ["tutor", "guru_les"])
+            .order("full_name");
+          if (fbRes2.data) {
+            setTutors(fbRes2.data.map((t: any) => ({ ...t, is_nto_available: false })));
+          }
         }
       }
     } finally {
       setLoading(false);
     }
-  }, [profile?.id, profile?.branch_id, supabase, selectedBranch]);
+  }, [profile?.id, profile?.branch_id, supabase, getAuthHeaders]);
 
   useEffect(() => {
     fetchData();
@@ -198,14 +267,17 @@ export default function KlinikTanyaTutorPage() {
     let publicOpen = 0;
     let onlineCount = 0;
     let completedCount = 0;
+    const historyStatuses = new Set(["completed", "rejected", "cancelled", "canceled", "selesai"]);
 
     clinics.forEach((c) => {
       const info = getParticipantInfo(c);
-      const isActiveStatus = c.status === "pending" || c.status === "approved";
+      const statusLower = (c.status || "").toLowerCase();
+      const isHistoryStatus = historyStatuses.has(statusLower);
+      const isActiveStatus = !isHistoryStatus;
       if (info.isJoined && isActiveStatus) myActive++;
       if (c.is_public && isActiveStatus) publicOpen++;
       if (c.is_online && isActiveStatus && (info.isJoined || c.is_public)) onlineCount++;
-      if (info.isJoined && (c.status === "completed" || c.status === "rejected")) {
+      if (info.isJoined && isHistoryStatus) {
         completedCount++;
       }
     });
@@ -215,10 +287,12 @@ export default function KlinikTanyaTutorPage() {
 
   const filteredClinics = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
+    const historyStatuses = new Set(["completed", "rejected", "cancelled", "canceled", "selesai"]);
     return clinics.filter((c) => {
       const info = getParticipantInfo(c);
-      const isActiveStatus = c.status === "pending" || c.status === "approved";
-      const isHistoryStatus = c.status === "completed" || c.status === "rejected";
+      const statusLower = (c.status || "").toLowerCase();
+      const isHistoryStatus = historyStatuses.has(statusLower);
+      const isActiveStatus = !isHistoryStatus;
 
       if (activeTab === "saya") {
         if (!info.isJoined || !isActiveStatus) return false;
@@ -285,7 +359,11 @@ export default function KlinikTanyaTutorPage() {
       created_by_role: "student",
     };
 
-    const { error } = await supabase.from("tutor_clinics").insert(payload);
+    let { error } = await supabase.from("tutor_clinics").insert(payload);
+    if (error) {
+      const apiRes = await postClinicApi({ action: "create", payload });
+      error = apiRes.error as any;
+    }
 
     setIsSubmitting(false);
 
@@ -330,10 +408,14 @@ export default function KlinikTanyaTutorPage() {
     }
 
     setJoiningId(clinic.id);
-    const { error } = await supabase.from("tutor_clinic_participants").insert({
+    let { error } = await supabase.from("tutor_clinic_participants").insert({
       clinic_id: clinic.id,
       student_id: profile.id,
     });
+    if (error) {
+      const apiRes = await postClinicApi({ action: "join", clinicId: clinic.id });
+      error = apiRes.error as any;
+    }
     setJoiningId(null);
 
     if (error) {
@@ -353,11 +435,15 @@ export default function KlinikTanyaTutorPage() {
   const handleLeavePublicClinic = async (clinic: any) => {
     if (!profile?.id || joiningId) return;
     setJoiningId(clinic.id);
-    const { error } = await supabase
+    let { error } = await supabase
       .from("tutor_clinic_participants")
       .delete()
       .eq("clinic_id", clinic.id)
       .eq("student_id", profile.id);
+    if (error) {
+      const apiRes = await postClinicApi({ action: "leave", clinicId: clinic.id });
+      error = apiRes.error as any;
+    }
     setJoiningId(null);
 
     if (error) {
@@ -374,7 +460,7 @@ export default function KlinikTanyaTutorPage() {
     e.preventDefault();
     if (!selectedClinic) return;
     setIsSubmitting(true);
-    const { error } = await supabase
+    let { error } = await supabase
       .from("tutor_clinics")
       .update({
         schedule_date: rescheduleDate,
@@ -382,6 +468,19 @@ export default function KlinikTanyaTutorPage() {
         status: "pending",
       })
       .eq("id", selectedClinic.id);
+
+    if (error) {
+      const apiRes = await postClinicApi({
+        action: "update_clinic",
+        clinicId: selectedClinic.id,
+        updates: {
+          schedule_date: rescheduleDate,
+          schedule_time: rescheduleTime,
+          status: "pending",
+        },
+      });
+      error = apiRes.error as any;
+    }
 
     setIsSubmitting(false);
     if (error) {
@@ -398,10 +497,19 @@ export default function KlinikTanyaTutorPage() {
     const info = getParticipantInfo(selectedClinic);
 
     if (info.isOwner) {
-      const { error } = await supabase
+      let { error } = await supabase
         .from("tutor_clinics")
         .update({ rating })
         .eq("id", selectedClinic.id);
+
+      if (error) {
+        const apiRes = await postClinicApi({
+          action: "update_clinic",
+          clinicId: selectedClinic.id,
+          updates: { rating },
+        });
+        error = apiRes.error as any;
+      }
 
       if (error) {
         toast.error("Gagal mengirim rating");
@@ -416,10 +524,19 @@ export default function KlinikTanyaTutorPage() {
     }
 
     if (info.myParticipation) {
-      const { error } = await supabase
+      let { error } = await supabase
         .from("tutor_clinic_participants")
         .update({ rating })
         .eq("id", info.myParticipation.id);
+
+      if (error) {
+        const apiRes = await postClinicApi({
+          action: "rate_participant",
+          participantId: info.myParticipation.id,
+          rating,
+        });
+        error = apiRes.error as any;
+      }
 
       if (error) {
         toast.error("Gagal mengirim rating");
@@ -552,7 +669,7 @@ export default function KlinikTanyaTutorPage() {
                     : "text-slate-500 hover:text-slate-800"
                 )}
               >
-                Sesi Saya ({stats.myActive})
+                Sesi Dipesan ({stats.myActive})
               </button>
               <button
                 type="button"
@@ -577,7 +694,7 @@ export default function KlinikTanyaTutorPage() {
                     : "text-slate-500 hover:text-slate-800"
                 )}
               >
-                Riwayat ({stats.completedCount})
+                Riwayat Sesi ({stats.completedCount})
               </button>
             </div>
 

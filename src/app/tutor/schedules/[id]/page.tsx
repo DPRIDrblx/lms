@@ -11,6 +11,9 @@ import {
   CURRICULUM_OPTIONS,
   filterLevelsByCurriculum,
   findTopicInCatalog,
+  findSubtopicsForTopics,
+  parseTopics,
+  serializeTopics,
   searchTutoringCatalog,
 } from "@/lib/tutoring-topics";
 import { 
@@ -84,6 +87,7 @@ export default function LessonWorkspacePage() {
   const [selectedLevel, setSelectedLevel] = useState<string>("");
   const [selectedSubject, setSelectedSubject] = useState<string>("");
   const [selectedTopic, setSelectedTopic] = useState<string>("");
+  const [selectedTopics, setSelectedTopics] = useState<string[]>([]);
   const [selectedSubtopics, setSelectedSubtopics] = useState<string[]>([]);
   const [customTopic, setCustomTopic] = useState<string>("");
   const [customSubjectLabel, setCustomSubjectLabel] = useState<string>("");
@@ -103,7 +107,11 @@ export default function LessonWorkspacePage() {
   const fetchData = async () => {
     setLoading(true);
     try {
-      const res = await fetch("/api/tutors");
+      const { data: sessionData } = await supabase.auth.getSession();
+      const authHeaders: Record<string, string> = sessionData?.session?.access_token
+        ? { Authorization: `Bearer ${sessionData.session.access_token}` }
+        : {};
+      const res = await fetch("/api/tutors", { headers: authHeaders });
       if (res.ok) {
         const list = await res.json();
         if (Array.isArray(list)) setTutors(list);
@@ -122,28 +130,32 @@ export default function LessonWorkspacePage() {
       const savedSubs = sched.subtopic
         ? sched.subtopic.split(",").map((s: string) => s.trim()).filter(Boolean)
         : [];
-      const catalogMatch = sched.topic ? findTopicInCatalog(sched.topic) : null;
+      const parsedTopics = parseTopics(sched.topic);
+      setSelectedTopics(parsedTopics);
 
-      if (catalogMatch) {
+      const firstCatalogMatch =
+        parsedTopics.map((t) => findTopicInCatalog(t)).find(Boolean) || null;
+      const catalogSubGroups = findSubtopicsForTopics(parsedTopics);
+      const allCatalogSubNames = new Set(
+        catalogSubGroups.flatMap((g) => g.subtopics.map((s) => String(s)))
+      );
+
+      if (firstCatalogMatch) {
         setIsCustomTopicMode(false);
-        if (catalogMatch.curriculum) {
-          setSelectedCurriculum(catalogMatch.curriculum);
+        if (firstCatalogMatch.curriculum) {
+          setSelectedCurriculum(firstCatalogMatch.curriculum);
         }
-        setSelectedLevel(catalogMatch.level);
-        setSelectedSubject(catalogMatch.subject);
-        setSelectedTopic(catalogMatch.topic.name);
+        setSelectedLevel(firstCatalogMatch.level);
+        setSelectedSubject(firstCatalogMatch.subject);
+        setSelectedTopic(firstCatalogMatch.topic.name);
         setCustomTopic("");
-        const presetMatches = savedSubs.filter((s: string) =>
-          catalogMatch.topic.subtopics.includes(s)
-        );
-        const customExtras = savedSubs.filter(
-          (s: string) => !catalogMatch.topic.subtopics.includes(s)
-        );
+        const presetMatches = savedSubs.filter((s: string) => allCatalogSubNames.has(s));
+        const customExtras = savedSubs.filter((s: string) => !allCatalogSubNames.has(s));
         setSelectedSubtopics(presetMatches);
         setCustomSubtopics(customExtras);
-      } else if (sched.topic) {
+      } else if (parsedTopics.length > 0) {
         setIsCustomTopicMode(true);
-        setCustomTopic(sched.topic);
+        setCustomTopic("");
         setCustomSubtopics(savedSubs);
         setSelectedLevel("");
         setSelectedSubject("");
@@ -427,17 +439,45 @@ export default function LessonWorkspacePage() {
     }
   };
 
-  const effectiveTopic =
-    isCustomTopicMode || selectedTopic === "Lainnya"
-      ? customTopic.trim()
-      : selectedTopic;
+  const addTopicToList = (rawTopic: string, showToast = false) => {
+    const clean = (rawTopic || "").trim();
+    if (!clean || clean === "Lainnya") return;
+    setSelectedTopics((prev) => {
+      if (prev.some((t) => t.toLowerCase() === clean.toLowerCase())) {
+        if (showToast) toast("Topik ini sudah ada di daftar.");
+        return prev;
+      }
+      if (showToast) toast.success(`Topik "${clean}" ditambahkan!`);
+      return [...prev, clean];
+    });
+  };
+
+  const removeTopicFromList = (topicToRemove: string) => {
+    setSelectedTopics((prev) => prev.filter((t) => t !== topicToRemove));
+    if (selectedTopic === topicToRemove) setSelectedTopic("");
+    if (customTopic.trim() === topicToRemove) setCustomTopic("");
+  };
+
+  const toggleCatalogSubtopic = (subName: string) => {
+    setSelectedSubtopics((prev) =>
+      prev.includes(subName) ? prev.filter((s) => s !== subName) : [...prev, subName]
+    );
+  };
+
+  const effectiveTopicsList = Array.from(
+    new Set([
+      ...selectedTopics,
+      ...(selectedTopic && selectedTopic !== "Lainnya" ? [selectedTopic] : []),
+      ...(customTopic.trim() ? [customTopic.trim()] : []),
+    ])
+  );
+  const effectiveTopic = serializeTopics(effectiveTopicsList) || "";
 
   const effectiveSubtopics = Array.from(
     new Set([
-      ...(isCustomTopicMode
-        ? []
-        : selectedSubtopics.filter((s) => s && s !== "Lainnya")),
+      ...selectedSubtopics.filter((s) => s && s !== "Lainnya"),
       ...customSubtopics.map((s) => s.trim()).filter(Boolean),
+      ...(customSubtopicDraft.trim() ? [customSubtopicDraft.trim().replace(/,/g, "")] : []),
     ])
   );
 
@@ -827,9 +867,6 @@ export default function LessonWorkspacePage() {
                     type="button"
                     onClick={() => {
                       setIsCustomTopicMode(true);
-                      if (!customTopic && selectedTopic && selectedTopic !== "Lainnya") {
-                        setCustomTopic(selectedTopic);
-                      }
                       if (selectedSubtopics.length > 0) {
                         setCustomSubtopics((prev) =>
                           Array.from(new Set([...prev, ...selectedSubtopics.filter((s) => s && s !== "Lainnya")]))
@@ -844,6 +881,48 @@ export default function LessonWorkspacePage() {
                   >
                     <PenLine className="w-3.5 h-3.5" /> Input Sendiri
                   </button>
+                </div>
+              )}
+            </div>
+
+            {/* Daftar Topik Terpilih (Multi-Topic) */}
+            <div className="mb-4 p-3.5 rounded-xl bg-slate-50 border border-slate-200">
+              <div className="flex items-center justify-between gap-2 mb-2">
+                <span className="text-xs font-black text-slate-700 flex items-center gap-1.5">
+                  <BookOpen className="w-3.5 h-3.5 text-indigo-600" />
+                  Daftar Topik yang Akan Diajarkan ({selectedTopics.length})
+                </span>
+                <span className="text-[11px] font-semibold text-slate-500">
+                  Bisa pilih lebih dari 1 topik
+                </span>
+              </div>
+              {selectedTopics.length === 0 ? (
+                <p className="text-xs text-slate-400 italic">
+                  Belum ada topik ditambahkan. Pilih topik dari Bank Kurikulum di bawah atau tambah topik sendiri — ulangi untuk menambah topik ke-2, ke-3, dst.
+                </p>
+              ) : (
+                <div className="flex flex-wrap gap-2">
+                  {selectedTopics.map((topicName, idx) => (
+                    <span
+                      key={`${topicName}_${idx}`}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white border border-indigo-200 text-slate-800 text-xs font-bold shadow-xs"
+                    >
+                      <span className="w-4 h-4 rounded bg-indigo-600 text-white text-[10px] font-black flex items-center justify-center shrink-0">
+                        {idx + 1}
+                      </span>
+                      <span>{topicName}</span>
+                      {!isCompleted && (
+                        <button
+                          type="button"
+                          onClick={() => removeTopicFromList(topicName)}
+                          className="text-slate-400 hover:text-rose-600 ml-0.5"
+                          title="Hapus topik ini"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </span>
+                  ))}
                 </div>
               )}
             </div>
@@ -865,7 +944,6 @@ export default function LessonWorkspacePage() {
                           setSelectedLevel("");
                           setSelectedSubject("");
                           setSelectedTopic("");
-                          setSelectedSubtopics([]);
                         }}
                       >
                         {CURRICULUM_OPTIONS.map((curr) => (
@@ -926,9 +1004,14 @@ export default function LessonWorkspacePage() {
                                   setSelectedLevel(res.level);
                                   setSelectedSubject(res.subject);
                                   setSelectedTopic(res.topic.name);
-                                  setSelectedSubtopics(
-                                    res.matchedSubtopic ? [res.matchedSubtopic] : []
-                                  );
+                                  addTopicToList(res.topic.name, true);
+                                  if (res.matchedSubtopic) {
+                                    setSelectedSubtopics((prev) =>
+                                      prev.includes(res.matchedSubtopic!)
+                                        ? prev
+                                        : [...prev, res.matchedSubtopic!]
+                                    );
+                                  }
                                   setTopicSearchQuery("");
                                 }}
                                 className="w-full text-left px-3.5 py-2.5 hover:bg-indigo-50 transition-colors"
@@ -954,7 +1037,7 @@ export default function LessonWorkspacePage() {
                     <label className="text-xs font-bold text-slate-500 mb-1 block">Jenjang / Program Kurikulum</label>
                     <select 
                       className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-sm"
-                      value={selectedLevel} onChange={e => { setSelectedLevel(e.target.value); setSelectedSubject(""); setSelectedTopic(""); setSelectedSubtopics([]); setCustomTopic(""); }}
+                      value={selectedLevel} onChange={e => { setSelectedLevel(e.target.value); setSelectedSubject(""); setSelectedTopic(""); setCustomTopic(""); }}
                       disabled={isCompleted}
                     >
                       <option value="">-- Pilih Jenjang / Kurikulum --</option>
@@ -965,7 +1048,7 @@ export default function LessonWorkspacePage() {
                     <label className="text-xs font-bold text-slate-500 mb-1 block">Mata Pelajaran</label>
                     <select 
                       className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-sm"
-                      value={selectedSubject} onChange={e => { setSelectedSubject(e.target.value); setSelectedTopic(""); setSelectedSubtopics([]); setCustomTopic(""); }}
+                      value={selectedSubject} onChange={e => { setSelectedSubject(e.target.value); setSelectedTopic(""); setCustomTopic(""); }}
                       disabled={!selectedLevel || isCompleted}
                     >
                       <option value="">-- Pilih Mapel --</option>
@@ -1026,6 +1109,7 @@ export default function LessonWorkspacePage() {
                               toast.success(winner ? `Voting ditutup! Topik terpilih: ${winner}` : "Voting ditutup tanpa pemenang.");
                               setSchedule({ ...schedule, ...updates });
                               setSelectedTopic(winner);
+                              if (winner) addTopicToList(winner);
                             } else {
                               toast.error("Gagal menutup voting.");
                             }
@@ -1042,13 +1126,37 @@ export default function LessonWorkspacePage() {
                       <div className="flex gap-2">
                         <select 
                           className="flex-1 px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-sm"
-                          value={selectedTopic} onChange={e => { setSelectedTopic(e.target.value); setSelectedSubtopics([]); setCustomTopic(""); }}
+                          value={selectedTopic}
+                          onChange={e => {
+                            const val = e.target.value;
+                            setSelectedTopic(val);
+                            setCustomTopic("");
+                            if (val && val !== "Lainnya") {
+                              addTopicToList(val, true);
+                            }
+                          }}
                           disabled={!selectedSubject || isCompleted}
                         >
-                          <option value="">-- Pilih Topik --</option>
-                          {selectedSubjectData?.topics.map(t => <option key={t.name} value={t.name}>{t.name}</option>)}
+                          <option value="">-- Pilih / Tambah Topik --</option>
+                          {selectedSubjectData?.topics.map(t => (
+                            <option key={t.name} value={t.name}>
+                              {selectedTopics.includes(t.name) ? `✓ ${t.name}` : t.name}
+                            </option>
+                          ))}
                           <option value="Lainnya">Lainnya (Ketik Topik Sendiri)...</option>
                         </select>
+                        {selectedTopic && selectedTopic !== "Lainnya" && !isCompleted && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="secondary"
+                            onClick={() => addTopicToList(selectedTopic, true)}
+                            className="border-indigo-200 bg-indigo-50 text-indigo-700 hover:bg-indigo-100 shrink-0 font-bold"
+                            title="Tambahkan topik terpilih ke daftar"
+                          >
+                            <Plus className="w-4 h-4 mr-1" /> Tambah
+                          </Button>
+                        )}
                         {!schedule.topic && selectedSubject && selectedLevel && !isCompleted && (
                           <Button
                             onClick={async () => {
@@ -1079,46 +1187,66 @@ export default function LessonWorkspacePage() {
                     )}
                   </div>
                   
-                  {/* Dynamic Subtopics from Catalog */}
-                  {selectedTopic && selectedTopic !== 'Lainnya' && (
-                    <div className="md:col-span-2 p-4 bg-slate-50 rounded-xl border border-slate-200 space-y-3">
-                      <label className="text-xs font-bold text-slate-500 block">Subtopik yang Akan Diajarkan (Dari Kurikulum)</label>
-                      {[...selectedSubtopics, ""].map((subVal, index) => {
-                        if (index > 0 && selectedSubtopics[index - 1] === "") return null;
-                        
-                        return (
-                          <select 
-                            key={index}
-                            className="w-full px-3 py-2 bg-white border border-slate-200 rounded-lg text-sm shadow-sm"
-                            value={subVal} 
-                            onChange={e => { 
-                              const newVal = e.target.value;
-                              const newArr = [...selectedSubtopics];
-                              if (newVal === "") {
-                                newArr.splice(index);
-                              } else {
-                                if (index < newArr.length) {
-                                  newArr[index] = newVal;
-                                } else {
-                                  newArr.push(newVal);
-                                }
-                              }
-                              setSelectedSubtopics(newArr);
-                            }}
-                            disabled={isCompleted}
-                          >
-                            <option value="">{index === 0 ? '-- Pilih Subtopik 1 --' : `-- Pilih Subtopik ${index + 1} (Opsional) --`}</option>
-                            {selectedTopicData?.subtopics
-                              .filter(s => !selectedSubtopics.includes(s) || s === subVal)
-                              .map(s => <option key={s} value={s}>{s}</option>)}
-                          </select>
-                        );
-                      })}
-                    </div>
-                  )}
+                  {/* Dynamic Subtopics from Catalog (supports multiple selected topics!) */}
+                  {(() => {
+                    const topicNamesForSubtopics = Array.from(
+                      new Set([
+                        ...selectedTopics,
+                        ...(selectedTopic && selectedTopic !== "Lainnya" ? [selectedTopic] : []),
+                      ])
+                    );
+                    const catalogSubGroups = findSubtopicsForTopics(topicNamesForSubtopics);
+                    if (catalogSubGroups.length === 0) return null;
+
+                    return (
+                      <div className="md:col-span-2 p-4 bg-slate-50 rounded-xl border border-slate-200 space-y-3">
+                        <div className="flex items-center justify-between gap-2">
+                          <label className="text-xs font-bold text-slate-600 block">
+                            Subtopik dari Kurikulum (Klik untuk pilih / batal)
+                          </label>
+                          <span className="text-[11px] font-bold text-indigo-600">
+                            {selectedSubtopics.length} subtopik dipilih
+                          </span>
+                        </div>
+                        <div className="space-y-3">
+                          {catalogSubGroups.map((grp) => (
+                            <div key={grp.topicName} className="space-y-1.5">
+                              {catalogSubGroups.length > 1 && (
+                                <p className="text-[11px] font-black text-indigo-800 uppercase tracking-wider">
+                                  {grp.topicName}
+                                </p>
+                              )}
+                              <div className="flex flex-wrap gap-1.5">
+                                {grp.subtopics.map((sub) => {
+                                  const subName = String(sub);
+                                  const active = selectedSubtopics.includes(subName);
+                                  return (
+                                    <button
+                                      key={`${grp.topicName}::${subName}`}
+                                      type="button"
+                                      disabled={isCompleted}
+                                      onClick={() => toggleCatalogSubtopic(subName)}
+                                      className={`px-2.5 py-1 rounded-lg text-xs font-semibold border transition-all text-left ${
+                                        active
+                                          ? "bg-indigo-600 text-white border-indigo-600 shadow-xs"
+                                          : "bg-white text-slate-700 border-slate-200 hover:border-indigo-300"
+                                      }`}
+                                    >
+                                      {active ? "✓ " : "+ "}
+                                      {subName}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    );
+                  })()}
 
                   {/* Extra Custom Subtopics (available even when selecting from catalog!) */}
-                  {(selectedTopic || customSubtopics.length > 0) && (
+                  {(effectiveTopicsList.length > 0 || customSubtopics.length > 0) && (
                     <div className="md:col-span-2 p-4 bg-amber-50/60 rounded-xl border border-amber-200 space-y-2.5">
                       <label className="text-xs font-bold text-amber-900 block">
                         Tambah Subtopik Sendiri / Kustom (Opsional — tampil di layar siswa)
@@ -1180,14 +1308,35 @@ export default function LessonWorkspacePage() {
                     <label className="text-xs font-bold text-slate-500 mb-1 block flex items-center gap-1">
                       <Sparkles className="w-3 h-3 text-orange-500" /> Judul Topik Khusus (Tampil di Siswa)
                     </label>
-                    <input 
-                      type="text" 
-                      value={customTopic}
-                      onChange={e => setCustomTopic(e.target.value)}
-                      placeholder="Ketik topik pokok khusus yang ingin diajarkan..."
-                      className="w-full px-3 py-2 bg-orange-50 border border-orange-200 rounded-lg text-sm focus:outline-none focus:border-orange-500"
-                      disabled={isCompleted}
-                    />
+                    <div className="flex gap-2">
+                      <input 
+                        type="text" 
+                        value={customTopic}
+                        onChange={e => setCustomTopic(e.target.value)}
+                        onKeyDown={e => {
+                          if (e.key === "Enter" && customTopic.trim()) {
+                            e.preventDefault();
+                            addTopicToList(customTopic, true);
+                            setCustomTopic("");
+                          }
+                        }}
+                        placeholder="Ketik topik pokok khusus lalu klik Tambah..."
+                        className="flex-1 px-3 py-2 bg-orange-50 border border-orange-200 rounded-lg text-sm focus:outline-none focus:border-orange-500"
+                        disabled={isCompleted}
+                      />
+                      <Button
+                        type="button"
+                        size="sm"
+                        disabled={!customTopic.trim() || isCompleted}
+                        onClick={() => {
+                          addTopicToList(customTopic, true);
+                          setCustomTopic("");
+                        }}
+                        className="bg-orange-500 hover:bg-orange-600 text-white font-bold shrink-0"
+                      >
+                        <Plus className="w-4 h-4 mr-1" /> Tambah Topik
+                      </Button>
+                    </div>
                   </div>
                 )}
               </div>
@@ -1197,16 +1346,38 @@ export default function LessonWorkspacePage() {
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   <div className="md:col-span-2">
                     <label className="text-xs font-bold text-indigo-950 mb-1 block">
-                      Topik Pokok Sendiri <span className="text-red-500">*</span>
+                      Tambah Topik Pokok Sendiri (Bisa lebih dari 1 topik) <span className="text-red-500">*</span>
                     </label>
-                    <input
-                      type="text"
-                      value={customTopic}
-                      onChange={(e) => setCustomTopic(e.target.value)}
-                      placeholder="Contoh: Bedah Soal PAS Matematika & Strategi Cepat"
-                      className="w-full px-3.5 py-2.5 bg-white border border-indigo-200 rounded-xl text-sm font-medium focus:outline-none focus:border-indigo-500"
-                      disabled={isCompleted}
-                    />
+                    <div className="flex gap-2">
+                      <input
+                        type="text"
+                        value={customTopic}
+                        onChange={(e) => setCustomTopic(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" && customTopic.trim()) {
+                            e.preventDefault();
+                            addTopicToList(customTopic, true);
+                            setCustomTopic("");
+                          }
+                        }}
+                        placeholder="Contoh: Bedah Soal PAS Matematika — tekan Enter atau + Tambah Topik"
+                        className="flex-1 px-3.5 py-2.5 bg-white border border-indigo-200 rounded-xl text-sm font-medium focus:outline-none focus:border-indigo-500"
+                        disabled={isCompleted}
+                      />
+                      {!isCompleted && (
+                        <Button
+                          type="button"
+                          onClick={() => {
+                            addTopicToList(customTopic, true);
+                            setCustomTopic("");
+                          }}
+                          disabled={!customTopic.trim()}
+                          className="bg-indigo-600 hover:bg-indigo-700 text-white font-bold shrink-0"
+                        >
+                          <Plus className="w-4 h-4 mr-1" /> Tambah Topik
+                        </Button>
+                      )}
+                    </div>
                   </div>
                   <div className="md:col-span-2">
                     <label className="text-xs font-bold text-slate-600 mb-1 block">

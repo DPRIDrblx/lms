@@ -1,6 +1,7 @@
 -- ============================================================
 -- Migration: Klinik Tutor Online (NTO), Klinik Publik, Operator Creation & Tutor NTO Status
 -- Jalankan file ini di Supabase Dashboard -> SQL Editor
+-- (Aman dijalankan ulang / idempotent, bebas infinite recursion RLS)
 -- ============================================================
 
 -- 1. Tambah kolom ketersediaan NTO pada tabel profiles (untuk Tutor)
@@ -17,7 +18,8 @@ ALTER TABLE public.tutor_clinics
   ADD COLUMN IF NOT EXISTS max_participants INTEGER DEFAULT 5,
   ADD COLUMN IF NOT EXISTS banner_url TEXT DEFAULT NULL,
   ADD COLUMN IF NOT EXISTS created_by_role TEXT DEFAULT 'student',
-  ADD COLUMN IF NOT EXISTS online_session_state TEXT DEFAULT 'waiting';
+  ADD COLUMN IF NOT EXISTS online_session_state TEXT DEFAULT 'waiting',
+  ADD COLUMN IF NOT EXISTS operator_notes TEXT DEFAULT NULL;
 
 -- 3. Tabel peserta Klinik Tutor (untuk Klinik Publik / Multi-peserta)
 CREATE TABLE IF NOT EXISTS public.tutor_clinic_participants (
@@ -29,100 +31,142 @@ CREATE TABLE IF NOT EXISTS public.tutor_clinic_participants (
   UNIQUE (clinic_id, student_id)
 );
 
+CREATE INDEX IF NOT EXISTS idx_tutor_clinic_participants_clinic_id
+  ON public.tutor_clinic_participants(clinic_id);
+CREATE INDEX IF NOT EXISTS idx_tutor_clinic_participants_student_id
+  ON public.tutor_clinic_participants(student_id);
+
+-- 4. SECURITY DEFINER helper functions (mencegah error 42P17 infinite recursion antar policy RLS)
+CREATE OR REPLACE FUNCTION public.is_clinic_operator(uid UUID)
+RETURNS BOOLEAN
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = public
+AS $$
+  SELECT EXISTS (
+    SELECT 1
+    FROM public.profiles p
+    WHERE p.id = uid
+      AND p.role IN ('operator_les', 'super_admin', 'admin', 'tu', 'pengurus_nia')
+  );
+$$;
+
+CREATE OR REPLACE FUNCTION public.is_clinic_participant(p_clinic_id UUID, p_student_id UUID)
+RETURNS BOOLEAN
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = public
+AS $$
+  SELECT EXISTS (
+    SELECT 1
+    FROM public.tutor_clinic_participants cp
+    WHERE cp.clinic_id = p_clinic_id
+      AND cp.student_id = p_student_id
+  );
+$$;
+
+CREATE OR REPLACE FUNCTION public.can_view_clinic_participants(p_clinic_id UUID, uid UUID)
+RETURNS BOOLEAN
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = public
+AS $$
+  SELECT EXISTS (
+    SELECT 1
+    FROM public.tutor_clinics c
+    WHERE c.id = p_clinic_id
+      AND (c.is_public = true OR c.student_id = uid OR c.tutor_id = uid)
+  );
+$$;
+
+CREATE OR REPLACE FUNCTION public.can_join_public_clinic(p_clinic_id UUID)
+RETURNS BOOLEAN
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = public
+AS $$
+  SELECT EXISTS (
+    SELECT 1
+    FROM public.tutor_clinics c
+    WHERE c.id = p_clinic_id
+      AND c.is_public = true
+      AND c.status IN ('pending', 'approved')
+  );
+$$;
+
+GRANT EXECUTE ON FUNCTION public.is_clinic_operator(UUID) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.is_clinic_participant(UUID, UUID) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.can_view_clinic_participants(UUID, UUID) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.can_join_public_clinic(UUID) TO authenticated;
+
+-- 5. Policy RLS pada tutor_clinic_participants
 ALTER TABLE public.tutor_clinic_participants ENABLE ROW LEVEL SECURITY;
 
--- Policy SELECT participants
+DROP POLICY IF EXISTS "Students can view clinic participants" ON public.tutor_clinic_participants;
 DROP POLICY IF EXISTS "Clinic participants viewable by involved users" ON public.tutor_clinic_participants;
 CREATE POLICY "Clinic participants viewable by involved users" ON public.tutor_clinic_participants
   FOR SELECT
   USING (
     auth.uid() = student_id
-    OR EXISTS (
-      SELECT 1 FROM public.tutor_clinics c
-      WHERE c.id = clinic_id
-        AND (c.is_public = true OR c.student_id = auth.uid() OR c.tutor_id = auth.uid())
-    )
-    OR EXISTS (
-      SELECT 1 FROM public.profiles p
-      WHERE p.id = auth.uid()
-        AND p.role IN ('operator_les', 'super_admin', 'admin', 'tu', 'pengurus_nia')
-    )
+    OR public.can_view_clinic_participants(clinic_id, auth.uid())
+    OR public.is_clinic_operator(auth.uid())
   );
 
--- Policy INSERT participants (siswa daftar ke klinik publik / operator tambahkan)
 DROP POLICY IF EXISTS "Students can join public clinics" ON public.tutor_clinic_participants;
 CREATE POLICY "Students can join public clinics" ON public.tutor_clinic_participants
   FOR INSERT
   WITH CHECK (
     (
       auth.uid() = student_id
-      AND EXISTS (
-        SELECT 1 FROM public.tutor_clinics c
-        WHERE c.id = clinic_id
-          AND c.is_public = true
-          AND c.status IN ('pending', 'approved')
-      )
+      AND public.can_join_public_clinic(clinic_id)
     )
-    OR EXISTS (
-      SELECT 1 FROM public.profiles p
-      WHERE p.id = auth.uid()
-        AND p.role IN ('operator_les', 'super_admin', 'admin', 'tu', 'pengurus_nia')
-    )
+    OR public.is_clinic_operator(auth.uid())
   );
 
--- Policy UPDATE participants (untuk isi rating peserta)
 DROP POLICY IF EXISTS "Students can update own clinic participation" ON public.tutor_clinic_participants;
 CREATE POLICY "Students can update own clinic participation" ON public.tutor_clinic_participants
   FOR UPDATE
   USING (
     auth.uid() = student_id
-    OR EXISTS (
-      SELECT 1 FROM public.profiles p
-      WHERE p.id = auth.uid()
-        AND p.role IN ('operator_les', 'super_admin', 'admin', 'tu', 'pengurus_nia')
-    )
+    OR public.is_clinic_operator(auth.uid())
   )
   WITH CHECK (
     auth.uid() = student_id
-    OR EXISTS (
-      SELECT 1 FROM public.profiles p
-      WHERE p.id = auth.uid()
-        AND p.role IN ('operator_les', 'super_admin', 'admin', 'tu', 'pengurus_nia')
-    )
+    OR public.is_clinic_operator(auth.uid())
   );
 
--- Policy DELETE participants (batalkan pendaftaran / hapus oleh operator)
 DROP POLICY IF EXISTS "Students can leave clinic or operators delete" ON public.tutor_clinic_participants;
 CREATE POLICY "Students can leave clinic or operators delete" ON public.tutor_clinic_participants
   FOR DELETE
   USING (
     auth.uid() = student_id
-    OR EXISTS (
-      SELECT 1 FROM public.profiles p
-      WHERE p.id = auth.uid()
-        AND p.role IN ('operator_les', 'super_admin', 'admin', 'tu', 'pengurus_nia')
-    )
+    OR public.is_clinic_operator(auth.uid())
   );
 
--- 4. Perbarui Policy RLS pada tutor_clinics
+-- 6. Perbarui Policy RLS pada tutor_clinics
+ALTER TABLE public.tutor_clinics ENABLE ROW LEVEL SECURITY;
+
 DROP POLICY IF EXISTS "Student can insert their own clinic" ON public.tutor_clinics;
 CREATE POLICY "Student can insert their own clinic" ON public.tutor_clinics
   FOR INSERT
   WITH CHECK (auth.uid() = student_id);
 
 DROP POLICY IF EXISTS "Student can view their own clinic" ON public.tutor_clinics;
+DROP POLICY IF EXISTS "Student can view own or public clinics" ON public.tutor_clinics;
 CREATE POLICY "Student can view own or public clinics" ON public.tutor_clinics
   FOR SELECT
   USING (
     auth.uid() = student_id
     OR is_public = true
-    OR EXISTS (
-      SELECT 1 FROM public.tutor_clinic_participants cp
-      WHERE cp.clinic_id = id AND cp.student_id = auth.uid()
-    )
+    OR public.is_clinic_participant(id, auth.uid())
   );
 
 DROP POLICY IF EXISTS "Student can update rating on completed clinic" ON public.tutor_clinics;
+DROP POLICY IF EXISTS "Student can update their own clinic" ON public.tutor_clinics;
 CREATE POLICY "Student can update their own clinic" ON public.tutor_clinics
   FOR UPDATE
   USING (auth.uid() = student_id)
@@ -140,45 +184,22 @@ CREATE POLICY "Tutor can update assigned clinic" ON public.tutor_clinics
   WITH CHECK (auth.uid() = tutor_id);
 
 DROP POLICY IF EXISTS "Operator can view all clinics" ON public.tutor_clinics;
+DROP POLICY IF EXISTS "Operator Les can manage clinics" ON public.tutor_clinics;
 CREATE POLICY "Operator can view all clinics" ON public.tutor_clinics
   FOR SELECT
-  USING (
-    EXISTS (
-      SELECT 1 FROM public.profiles
-      WHERE id = auth.uid()
-        AND role IN ('operator_les', 'super_admin', 'admin', 'tu', 'pengurus_nia')
-    )
-  );
+  USING (public.is_clinic_operator(auth.uid()));
 
 DROP POLICY IF EXISTS "Operator can insert clinics" ON public.tutor_clinics;
 CREATE POLICY "Operator can insert clinics" ON public.tutor_clinics
   FOR INSERT
-  WITH CHECK (
-    EXISTS (
-      SELECT 1 FROM public.profiles
-      WHERE id = auth.uid()
-        AND role IN ('operator_les', 'super_admin', 'admin', 'tu', 'pengurus_nia')
-    )
-  );
+  WITH CHECK (public.is_clinic_operator(auth.uid()));
 
 DROP POLICY IF EXISTS "Operator can update all clinics" ON public.tutor_clinics;
 CREATE POLICY "Operator can update all clinics" ON public.tutor_clinics
   FOR UPDATE
-  USING (
-    EXISTS (
-      SELECT 1 FROM public.profiles
-      WHERE id = auth.uid()
-        AND role IN ('operator_les', 'super_admin', 'admin', 'tu', 'pengurus_nia')
-    )
-  );
+  USING (public.is_clinic_operator(auth.uid()));
 
 DROP POLICY IF EXISTS "Operator can delete clinics" ON public.tutor_clinics;
 CREATE POLICY "Operator can delete clinics" ON public.tutor_clinics
   FOR DELETE
-  USING (
-    EXISTS (
-      SELECT 1 FROM public.profiles
-      WHERE id = auth.uid()
-        AND role IN ('operator_les', 'super_admin', 'admin', 'tu', 'pengurus_nia')
-    )
-  );
+  USING (public.is_clinic_operator(auth.uid()));

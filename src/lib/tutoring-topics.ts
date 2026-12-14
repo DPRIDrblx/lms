@@ -173,3 +173,52 @@ export function searchTutoringCatalog(
 
   return results;
 }
+
+export const TOPIC_SEPARATOR = " | ";
+
+export function parseTopics(raw?: string | null): string[] {
+  if (!raw) return [];
+  return String(raw)
+    .split(/\s*\|\s*/)
+    .map((t) => t.trim())
+    .filter(Boolean);
+}
+
+export function serializeTopics(topics: string[]): string | null {
+  const seen = new Set<string>();
+  const cleaned: string[] = [];
+  for (const raw of topics) {
+    const trimmed = (raw || "").trim();
+    if (!trimmed) continue;
+    const key = trimmed.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    cleaned.push(trimmed);
+  }
+  return cleaned.length > 0 ? cleaned.join(TOPIC_SEPARATOR) : null;
+}
+
+export function findSubtopicsForTopics(
+  topicNames: string[]
+): { topicName: string; subtopics: Subtopic[] }[] {
+  const groups: { topicName: string; subtopics: Subtopic[] }[] = [];
+  const seenTopics = new Set<string>();
+
+  for (const name of topicNames) {
+    const trimmed = (name || "").trim();
+    if (!trimmed) continue;
+    const key = trimmed.toLowerCase();
+    if (seenTopics.has(key)) continue;
+    seenTopics.add(key);
+
+    const found = findTopicInCatalog(trimmed);
+    if (found && found.topic.subtopics.length > 0) {
+      groups.push({
+        topicName: found.topic.name,
+        subtopics: found.topic.subtopics,
+      });
+    }
+  }
+
+  return groups;
+}
