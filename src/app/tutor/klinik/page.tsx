@@ -23,11 +23,13 @@ import {
   Settings,
   ArrowRight,
   Loader2,
+  MessageSquare,
 } from "lucide-react";
 import { CenterLoader } from "@/components/ui/center-loader";
 import { Card } from "@/components/ui/card";
 import { Modal } from "@/components/ui/modal";
 import { Button } from "@/components/ui/button";
+import { ClinicChatPanel } from "@/components/klinik/ClinicChatPanel";
 import toast from "react-hot-toast";
 import { cn } from "@/lib/utils";
 
@@ -66,6 +68,11 @@ export default function TutorKlinikPage() {
   // Banner Modal
   const [isBannerModalOpen, setIsBannerModalOpen] = useState(false);
   const [bannerUrl, setBannerUrl] = useState("");
+
+  // Chat Modal
+  const [chatClinic, setChatClinic] = useState<any>(null);
+  const [isChatModalOpen, setIsChatModalOpen] = useState(false);
+  const [approvingId, setApprovingId] = useState<string | null>(null);
 
   const getAuthHeaders = useCallback(async (): Promise<Record<string, string>> => {
     const { data } = await supabase.auth.getSession();
@@ -213,6 +220,40 @@ export default function TutorKlinikPage() {
       return true;
     });
   }, [clinics, activeTab, modeFilter]);
+
+  const handleApproveClinic = async (clinic: any, enterOnlineAfter = false) => {
+    setApprovingId(clinic.id);
+    let { error } = await supabase
+      .from("tutor_clinics")
+      .update({ status: "approved" })
+      .eq("id", clinic.id);
+
+    if (error) {
+      const apiRes = await postClinicApi({
+        action: "update_clinic",
+        clinicId: clinic.id,
+        updates: { status: "approved" },
+      });
+      error = apiRes.error as any;
+    }
+
+    setApprovingId(null);
+    if (error) {
+      toast.error("Gagal menyetujui sesi: " + error.message);
+      return;
+    }
+
+    setClinics((prev) =>
+      prev.map((c) => (c.id === clinic.id ? { ...c, status: "approved" } : c))
+    );
+
+    if (enterOnlineAfter) {
+      toast.success("Sesi disetujui! Memasuki Teleconference (NTO)...");
+      router.push(`/tutor/klinik/${clinic.id}/online`);
+    } else {
+      toast.success("Sesi Klinik disetujui!");
+    }
+  };
 
   const handleOpenEdit = (clinic: any) => {
     setSelectedClinic(clinic);
@@ -604,26 +645,64 @@ export default function TutorKlinikPage() {
                   </div>
 
                   <div className="space-y-2 pt-3 border-t border-slate-100">
-                    {clinic.is_online && clinic.status === "approved" && (
+                    {clinic.is_online &&
+                      clinic.status !== "completed" &&
+                      clinic.status !== "rejected" && (
+                        clinic.status === "pending" ? (
+                          <Button
+                            onClick={() => handleApproveClinic(clinic, true)}
+                            disabled={approvingId === clinic.id}
+                            className="w-full bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white rounded-xl h-10 text-xs font-black shadow-md"
+                          >
+                            <Video className="w-4 h-4 mr-1.5" />
+                            {approvingId === clinic.id
+                              ? "Menyetujui..."
+                              : "Setujui & Masuk Teleconference (NTO)"}
+                            <ArrowRight className="w-4 h-4 ml-1.5" />
+                          </Button>
+                        ) : (
+                          <Button
+                            onClick={() => router.push(`/tutor/klinik/${clinic.id}/online`)}
+                            className="w-full bg-gradient-to-r from-indigo-600 to-blue-600 hover:from-indigo-700 hover:to-blue-700 text-white rounded-xl h-10 text-xs font-black shadow-md"
+                          >
+                            <Video className="w-4 h-4 mr-1.5" /> Masuk Teleconference (NTO)
+                            <ArrowRight className="w-4 h-4 ml-1.5" />
+                          </Button>
+                        )
+                      )}
+
+                    {!clinic.is_online && clinic.status === "pending" && (
                       <Button
-                        onClick={() => router.push(`/tutor/klinik/${clinic.id}/online`)}
-                        className="w-full bg-gradient-to-r from-indigo-600 to-blue-600 hover:from-indigo-700 hover:to-blue-700 text-white rounded-xl h-10 text-xs font-black shadow-md"
+                        onClick={() => handleApproveClinic(clinic, false)}
+                        disabled={approvingId === clinic.id}
+                        className="w-full bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl h-9 text-xs font-black"
                       >
-                        <Video className="w-4 h-4 mr-1.5" /> Masuk Ruang Klinik Online (NTO)
-                        <ArrowRight className="w-4 h-4 ml-1.5" />
+                        <CheckCircle2 className="w-4 h-4 mr-1.5" />
+                        {approvingId === clinic.id ? "Menyetujui..." : "Setujui Jadwal Klinik"}
                       </Button>
                     )}
 
-                    <Button
-                      onClick={() => handleOpenEdit(clinic)}
-                      variant={clinic.status === "completed" ? "ghost" : "secondary"}
-                      className="w-full font-bold rounded-xl h-10 text-xs border border-slate-200"
-                    >
-                      <Edit3 className="w-4 h-4 mr-2" />
-                      {clinic.status === "completed"
-                        ? "Lihat / Edit Laporan"
-                        : "Isi Rencana & Laporan"}
-                    </Button>
+                    <div className="grid grid-cols-2 gap-2">
+                      <Button
+                        onClick={() => {
+                          setChatClinic(clinic);
+                          setIsChatModalOpen(true);
+                        }}
+                        variant="ghost"
+                        className="border border-teal-200 bg-teal-50/70 hover:bg-teal-100 text-[#0D747E] font-black rounded-xl h-10 text-xs"
+                      >
+                        <MessageSquare className="w-4 h-4 mr-1.5" /> Chat Siswa
+                      </Button>
+
+                      <Button
+                        onClick={() => handleOpenEdit(clinic)}
+                        variant={clinic.status === "completed" ? "ghost" : "secondary"}
+                        className="font-bold rounded-xl h-10 text-xs border border-slate-200"
+                      >
+                        <Edit3 className="w-4 h-4 mr-1.5" />
+                        {clinic.status === "completed" ? "Laporan" : "Rencana"}
+                      </Button>
+                    </div>
                   </div>
                 </div>
               </Card>
@@ -782,6 +861,59 @@ export default function TutorKlinikPage() {
             </Button>
           </div>
         </form>
+      </Modal>
+
+      {/* Persistent Chat Modal */}
+      <Modal
+        isOpen={isChatModalOpen}
+        onClose={() => setIsChatModalOpen(false)}
+        title="Chat Klinik Tutor"
+        size="lg"
+      >
+        {chatClinic && profile?.id && (
+          <div className="space-y-4">
+            <div className="bg-slate-900 text-white rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <p className="text-[10px] font-black uppercase tracking-wider text-indigo-300">
+                  {chatClinic.is_online ? "Online NTO" : chatClinic.branch?.name || "Offline"}
+                </p>
+                <h4 className="font-black text-base">
+                  {chatClinic.subject} — {chatClinic.topic}
+                </h4>
+                <p className="text-xs text-slate-300 mt-0.5">
+                  Siswa: {chatClinic.student?.full_name || "Sesi Terbuka Publik"}
+                </p>
+              </div>
+              {chatClinic.is_online &&
+                chatClinic.status !== "completed" &&
+                chatClinic.status !== "rejected" && (
+                  <Button
+                    onClick={() => {
+                      setIsChatModalOpen(false);
+                      if (chatClinic.status === "pending") {
+                        handleApproveClinic(chatClinic, true);
+                      } else {
+                        router.push(`/tutor/klinik/${chatClinic.id}/online`);
+                      }
+                    }}
+                    className="bg-indigo-500 hover:bg-indigo-600 text-white rounded-xl text-xs font-black shrink-0"
+                  >
+                    <Video className="w-4 h-4 mr-1.5" />
+                    {chatClinic.status === "pending"
+                      ? "Setujui & Masuk Teleconference"
+                      : "Masuk Teleconference (NTO)"}
+                  </Button>
+                )}
+            </div>
+
+            <ClinicChatPanel
+              clinicId={chatClinic.id}
+              currentUserId={profile.id}
+              currentUserName={profile.full_name || "Tutor"}
+              canSend={true}
+            />
+          </div>
+        )}
       </Modal>
     </div>
   );

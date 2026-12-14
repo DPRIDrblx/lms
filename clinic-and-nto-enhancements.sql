@@ -203,3 +203,61 @@ DROP POLICY IF EXISTS "Operator can delete clinics" ON public.tutor_clinics;
 CREATE POLICY "Operator can delete clinics" ON public.tutor_clinics
   FOR DELETE
   USING (public.is_clinic_operator(auth.uid()));
+
+-- 7. Tabel Chat Persisten Klinik Tutor (Siswa <-> Tutor <-> Operator)
+CREATE TABLE IF NOT EXISTS public.tutor_clinic_messages (
+  id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+  clinic_id UUID NOT NULL REFERENCES public.tutor_clinics(id) ON DELETE CASCADE,
+  sender_id UUID NOT NULL REFERENCES public.profiles(id) ON DELETE CASCADE,
+  sender_role TEXT NOT NULL DEFAULT 'student',
+  message TEXT NOT NULL,
+  created_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_tutor_clinic_messages_clinic_created
+  ON public.tutor_clinic_messages(clinic_id, created_at ASC);
+
+CREATE OR REPLACE FUNCTION public.can_access_clinic_chat(p_clinic_id UUID, uid UUID)
+RETURNS BOOLEAN
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = public
+AS $$
+  SELECT (
+    public.is_clinic_operator(uid)
+    OR public.is_clinic_participant(p_clinic_id, uid)
+    OR EXISTS (
+      SELECT 1
+      FROM public.tutor_clinics c
+      WHERE c.id = p_clinic_id
+        AND (c.student_id = uid OR c.tutor_id = uid)
+    )
+  );
+$$;
+
+GRANT EXECUTE ON FUNCTION public.can_access_clinic_chat(UUID, UUID) TO authenticated;
+
+ALTER TABLE public.tutor_clinic_messages ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "Clinic chat viewable by involved users" ON public.tutor_clinic_messages;
+CREATE POLICY "Clinic chat viewable by involved users" ON public.tutor_clinic_messages
+  FOR SELECT
+  USING (public.can_access_clinic_chat(clinic_id, auth.uid()));
+
+DROP POLICY IF EXISTS "Clinic chat insertable by involved users" ON public.tutor_clinic_messages;
+CREATE POLICY "Clinic chat insertable by involved users" ON public.tutor_clinic_messages
+  FOR INSERT
+  WITH CHECK (
+    auth.uid() = sender_id
+    AND public.can_access_clinic_chat(clinic_id, auth.uid())
+  );
+
+DO $$
+BEGIN
+  ALTER PUBLICATION supabase_realtime ADD TABLE public.tutor_clinic_messages;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN undefined_object THEN NULL;
+END $$;
+

@@ -116,9 +116,47 @@ function ClinicOnlineStageInner({
   const [ratingDone, setRatingDone] = useState(false);
 
   const channelRef = useRef<any>(null);
+  const chatChannelRef = useRef<any>(null);
   const activePanelRef = useRef<PanelTab>(activePanel);
   const { localParticipant, isCameraEnabled, isMicrophoneEnabled, isScreenShareEnabled } =
     useLocalParticipant();
+
+  const getAuthHeaders = useCallback(async (): Promise<Record<string, string>> => {
+    const { data } = await supabase.auth.getSession();
+    const token = data?.session?.access_token;
+    return token ? { Authorization: `Bearer ${token}` } : {};
+  }, [supabase]);
+
+  const postClinicApi = useCallback(
+    async (body: Record<string, any>) => {
+      const headers = await getAuthHeaders();
+      const res = await fetch("/api/clinics", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...headers,
+        },
+        body: JSON.stringify(body),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        return { error: { message: json.error || "Gagal memperbarui klinik" } };
+      }
+      return { data: json, error: null };
+    },
+    [getAuthHeaders]
+  );
+
+  const appendUniqueChat = useCallback((incoming: ChatMessage, countUnread = false) => {
+    if (!incoming?.id) return;
+    setMessages((prev) => {
+      if (prev.some((m) => m.id === incoming.id)) return prev;
+      if (countUnread && activePanelRef.current !== "chat") {
+        setUnreadChat((c) => c + 1);
+      }
+      return [...prev, incoming];
+    });
+  }, []);
 
   useEffect(() => {
     activePanelRef.current = activePanel;
@@ -163,10 +201,7 @@ function ClinicOnlineStageInner({
         setOnlineUsers(users);
       })
       .on("broadcast", { event: "chat" }, ({ payload }: { payload: ChatMessage }) => {
-        setMessages((prev) => [...prev, payload]);
-        if (activePanelRef.current !== "chat") {
-          setUnreadChat((c) => c + 1);
-        }
+        appendUniqueChat(payload, true);
       })
       .on("broadcast", { event: "session_state" }, ({ payload }: { payload: { state?: SessionState } }) => {
         if (!payload?.state) return;
@@ -227,6 +262,82 @@ function ClinicOnlineStageInner({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [clinicId, user?.id, isTutor]);
 
+  // Load persisted chat history + sync with ClinicChatPanel channel
+  useEffect(() => {
+    if (!clinicId || !user?.id) return;
+    let active = true;
+
+    const loadPersistedChat = async () => {
+      try {
+        const headers = await getAuthHeaders();
+        const res = await fetch(
+          `/api/clinics/messages?clinicId=${encodeURIComponent(clinicId)}`,
+          { headers }
+        );
+        const data = await res.json().catch(() => ({}));
+        if (!active || !res.ok || !Array.isArray(data.messages)) return;
+
+        const mapped: ChatMessage[] = data.messages.map((m: any) => ({
+          id: m.id,
+          sender: m.sender?.full_name || "Peserta",
+          text: m.message,
+          time: m.created_at
+            ? new Date(m.created_at).toLocaleTimeString("id-ID", {
+                hour: "2-digit",
+                minute: "2-digit",
+              })
+            : "",
+          isTutor: m.sender_role === "tutor",
+        }));
+
+        setMessages((prev) => {
+          const existingIds = new Set(prev.map((p) => p.id));
+          const merged = [...mapped];
+          prev.forEach((p) => {
+            if (!mapped.some((m) => m.id === p.id) && existingIds.has(p.id)) {
+              merged.push(p);
+            }
+          });
+          return merged;
+        });
+      } catch {
+        // ignore
+      }
+    };
+
+    loadPersistedChat();
+
+    const chatChannel = supabase.channel(`clinic_chat_${clinicId}`);
+    chatChannelRef.current = chatChannel;
+
+    chatChannel
+      .on("broadcast", { event: "chat" }, ({ payload }: { payload: any }) => {
+        if (!payload?.id) return;
+        appendUniqueChat(
+          {
+            id: payload.id,
+            sender: payload.sender?.full_name || "Peserta",
+            text: payload.message || "",
+            time: payload.created_at
+              ? new Date(payload.created_at).toLocaleTimeString("id-ID", {
+                  hour: "2-digit",
+                  minute: "2-digit",
+                })
+              : "",
+            isTutor: payload.sender_role === "tutor",
+          },
+          payload.sender_id !== user.id
+        );
+      })
+      .subscribe();
+
+    return () => {
+      active = false;
+      supabase.removeChannel(chatChannel);
+      chatChannelRef.current = null;
+    };
+  }, [clinicId, user?.id, supabase, getAuthHeaders, appendUniqueChat]);
+
   const tracks = useTracks([
     { source: Track.Source.Camera, withPlaceholder: false },
     { source: Track.Source.ScreenShare, withPlaceholder: false },
@@ -267,21 +378,62 @@ function ClinicOnlineStageInner({
 
   const handleSendChat = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!chatInput.trim() || !channelRef.current) return;
+    const rawText = chatInput.trim();
+    if (!rawText) return;
+    setChatInput("");
+
+    let persistedId = `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    let persistedCreatedAt = new Date().toISOString();
+    let persistedPayload: any = null;
+
+    try {
+      const headers = await getAuthHeaders();
+      const res = await fetch("/api/clinics/messages", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...headers,
+        },
+        body: JSON.stringify({ clinicId, message: rawText }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (res.ok && json.message?.id) {
+        persistedId = json.message.id;
+        persistedCreatedAt = json.message.created_at || persistedCreatedAt;
+        persistedPayload = json.message;
+      }
+    } catch {
+      // still allow live broadcast even if offline/unmigrated
+    }
+
     const msg: ChatMessage = {
-      id: `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      id: persistedId,
       sender: profile?.full_name || "Peserta",
-      text: chatInput.trim(),
-      time: new Date().toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" }),
+      text: rawText,
+      time: new Date(persistedCreatedAt).toLocaleTimeString("id-ID", {
+        hour: "2-digit",
+        minute: "2-digit",
+      }),
       isTutor,
     };
-    setMessages((prev) => [...prev, msg]);
-    setChatInput("");
-    await channelRef.current.send({
-      type: "broadcast",
-      event: "chat",
-      payload: msg,
-    });
+
+    appendUniqueChat(msg, false);
+
+    if (channelRef.current) {
+      await channelRef.current.send({
+        type: "broadcast",
+        event: "chat",
+        payload: msg,
+      });
+    }
+
+    if (chatChannelRef.current && persistedPayload) {
+      await chatChannelRef.current.send({
+        type: "broadcast",
+        event: "chat",
+        payload: persistedPayload,
+      });
+    }
   };
 
   const broadcastState = async (next: SessionState) => {
@@ -293,19 +445,33 @@ function ClinicOnlineStageInner({
         payload: { state: next },
       });
     }
-    await supabase
+    const { error } = await supabase
       .from("tutor_clinics")
       .update({ online_session_state: next })
       .eq("id", clinicId);
+    if (error) {
+      await postClinicApi({
+        action: "update_clinic",
+        clinicId,
+        updates: { online_session_state: next },
+      });
+    }
   };
 
   const handleEndClinicSession = async () => {
     setShowEndConfirm(false);
     await broadcastState("ended");
-    await supabase
+    const { error } = await supabase
       .from("tutor_clinics")
       .update({ status: "completed", online_session_state: "ended" })
       .eq("id", clinicId);
+    if (error) {
+      await postClinicApi({
+        action: "update_clinic",
+        clinicId,
+        updates: { status: "completed", online_session_state: "ended" },
+      });
+    }
     toast.success("Klinik Online telah diselesaikan.");
   };
 
@@ -369,17 +535,34 @@ function ClinicOnlineStageInner({
     let saveError: any = null;
 
     if (clinic.student_id === profile.id) {
-      const { error } = await supabase
+      let { error } = await supabase
         .from("tutor_clinics")
         .update({ rating: selectedRating })
         .eq("id", clinicId);
+      if (error) {
+        const apiRes = await postClinicApi({
+          action: "update_clinic",
+          clinicId,
+          updates: { rating: selectedRating },
+        });
+        error = apiRes.error as any;
+      }
       saveError = error;
     } else {
-      const { error } = await supabase
+      const myPart = participants.find((p) => p.student_id === profile.id);
+      let { error } = await supabase
         .from("tutor_clinic_participants")
         .update({ rating: selectedRating })
         .eq("clinic_id", clinicId)
         .eq("student_id", profile.id);
+      if (error && myPart?.id) {
+        const apiRes = await postClinicApi({
+          action: "rate_participant",
+          participantId: myPart.id,
+          rating: selectedRating,
+        });
+        error = apiRes.error as any;
+      }
       saveError = error;
     }
 
@@ -966,17 +1149,56 @@ export function ClinicOnlineRoom({ clinicId, role, backUrl }: ClinicOnlineRoomPr
 
     const init = async () => {
       setLoading(true);
-      const { data: clinicData, error } = await supabase
-        .from("tutor_clinics")
-        .select(
-          "*, tutor:tutor_id(id, full_name, avatar_url), student:student_id(id, full_name, avatar_url), branch:branch_id(name)"
-        )
-        .eq("id", clinicId)
-        .single();
+      const { data: sessionData } = await supabase.auth.getSession();
+      const authHeaders: Record<string, string> = sessionData?.session?.access_token
+        ? { Authorization: `Bearer ${sessionData.session.access_token}` }
+        : {};
+
+      let clinicData: any = null;
+      let partList: any[] = [];
+
+      // Attempt 1: Load via /api/clinics (resilient against un-migrated RLS recursion)
+      try {
+        const apiRes = await fetch(`/api/clinics?id=${encodeURIComponent(clinicId)}`, {
+          headers: authHeaders,
+        });
+        if (apiRes.ok) {
+          const json = await apiRes.json();
+          clinicData = json.clinic || null;
+          partList = Array.isArray(json.participants) ? json.participants : [];
+        }
+      } catch {
+        // fallback below
+      }
+
+      // Attempt 2: Direct Supabase fallback
+      if (!clinicData) {
+        const { data: fbClinic } = await supabase
+          .from("tutor_clinics")
+          .select(
+            "*, tutor:tutor_id(id, full_name, avatar_url), student:student_id(id, full_name, avatar_url), branch:branch_id(name)"
+          )
+          .eq("id", clinicId)
+          .maybeSingle();
+
+        clinicData = fbClinic || null;
+
+        try {
+          const { data: parts } = await supabase
+            .from("tutor_clinic_participants")
+            .select(
+              "id, clinic_id, student_id, rating, created_at, student:student_id(id, full_name, avatar_url)"
+            )
+            .eq("clinic_id", clinicId);
+          if (parts) partList = parts;
+        } catch {
+          // table may not exist yet
+        }
+      }
 
       if (!active) return;
 
-      if (error || !clinicData) {
+      if (!clinicData) {
         setAccessError("Sesi Klinik Tutor tidak ditemukan.");
         setLoading(false);
         return;
@@ -986,17 +1208,6 @@ export function ClinicOnlineRoom({ clinicId, role, backUrl }: ClinicOnlineRoomPr
         setAccessError("Sesi Klinik Tutor ini bertipe Offline (Tatap Muka di Cabang).");
         setLoading(false);
         return;
-      }
-
-      let partList: any[] = [];
-      try {
-        const { data: parts } = await supabase
-          .from("tutor_clinic_participants")
-          .select("id, clinic_id, student_id, rating, created_at, student:student_id(id, full_name, avatar_url)")
-          .eq("clinic_id", clinicId);
-        if (parts) partList = parts;
-      } catch {
-        // table may not exist yet
       }
 
       const isAuthorizedTutor = role === "tutor" && clinicData.tutor_id === profile.id;
@@ -1010,6 +1221,20 @@ export function ClinicOnlineRoom({ clinicId, role, backUrl }: ClinicOnlineRoomPr
         setAccessError("Anda tidak memiliki akses ke ruang Klinik Online ini.");
         setLoading(false);
         return;
+      }
+
+      // Auto-approve if the assigned tutor enters a pending online clinic directly
+      if (isAuthorizedTutor && clinicData.status === "pending") {
+        await fetch("/api/clinics", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", ...authHeaders },
+          body: JSON.stringify({
+            action: "update_clinic",
+            clinicId,
+            updates: { status: "approved" },
+          }),
+        }).catch(() => {});
+        clinicData = { ...clinicData, status: "approved" };
       }
 
       setClinic(clinicData);

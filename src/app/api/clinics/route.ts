@@ -151,6 +151,8 @@ export async function GET(request: Request) {
       );
     }
 
+    const clinicIdParam = new URL(request.url).searchParams.get("id");
+
     const allowedClinicIds = new Set(scopedClinics.map((c: any) => c.id));
     const participantsByClinic: Record<string, any[]> = {};
     allParticipants.forEach((p: any) => {
@@ -158,6 +160,22 @@ export async function GET(request: Request) {
       if (!participantsByClinic[p.clinic_id]) participantsByClinic[p.clinic_id] = [];
       participantsByClinic[p.clinic_id].push(p);
     });
+
+    if (clinicIdParam) {
+      const targetClinic = scopedClinics.find((c: any) => c.id === clinicIdParam) || null;
+      if (!targetClinic) {
+        return NextResponse.json(
+          { error: "Klinik tidak ditemukan atau Anda tidak memiliki akses." },
+          { status: 404 }
+        );
+      }
+      return NextResponse.json({
+        clinic: targetClinic,
+        participants: participantsByClinic[targetClinic.id] || [],
+        clinics: scopedClinics,
+        participantsByClinic,
+      });
+    }
 
     return NextResponse.json({
       clinics: scopedClinics,

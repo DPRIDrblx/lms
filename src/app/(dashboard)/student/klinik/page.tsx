@@ -28,10 +28,12 @@ import {
   FileText,
   ArrowRight,
   Radio,
+  MessageSquare,
 } from "lucide-react";
 import { CenterLoader } from "@/components/ui/center-loader";
 import { Modal } from "@/components/ui/modal";
 import { Button } from "@/components/ui/button";
+import { ClinicChatPanel } from "@/components/klinik/ClinicChatPanel";
 import toast from "react-hot-toast";
 import { cn } from "@/lib/utils";
 import { SUBJECT_OPTIONS } from "@/lib/tutoring-topics";
@@ -75,6 +77,7 @@ export default function KlinikTanyaTutorPage() {
   // Detail Modal State
   const [selectedClinic, setSelectedClinic] = useState<any>(null);
   const [isDetailModalOpen, setIsDetailModalOpen] = useState(false);
+  const [detailTab, setDetailTab] = useState<"detail" | "chat">("detail");
   const [ratingHover, setRatingHover] = useState(0);
 
   // Reschedule Modal State
@@ -771,7 +774,11 @@ export default function KlinikTanyaTutorPage() {
                   const info = getParticipantInfo(clinic);
                   const canEnterOnline =
                     Boolean(clinic.is_online) &&
-                    clinic.status === "approved" &&
+                    (clinic.status === "approved" || clinic.status === "ongoing") &&
+                    info.isJoined;
+                  const isPendingOnline =
+                    Boolean(clinic.is_online) &&
+                    clinic.status === "pending" &&
                     info.isJoined;
                   const myRating = info.isOwner
                     ? clinic.rating
@@ -926,8 +933,18 @@ export default function KlinikTanyaTutorPage() {
                               }
                               className="w-full bg-gradient-to-r from-indigo-600 to-blue-600 hover:from-indigo-700 hover:to-blue-700 text-white rounded-xl h-10 text-xs font-black shadow-md"
                             >
-                              <Video className="w-4 h-4 mr-1.5" /> Masuk Ruang Klinik Online (NTO)
+                              <Video className="w-4 h-4 mr-1.5" /> Masuk Teleconference (NTO)
                             </Button>
+                          )}
+
+                          {isPendingOnline && (
+                            <div
+                              className="w-full px-3 py-2.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 text-[11px] font-bold flex items-center justify-center gap-1.5"
+                              title="Tombol Masuk Teleconference aktif setelah Tutor atau Operator menyetujui sesi ini"
+                            >
+                              <Video className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                              <span>Teleconference NTO • Menunggu Persetujuan</span>
+                            </div>
                           )}
 
                           {activeTab === "publik" && !info.isJoined && (
@@ -951,25 +968,32 @@ export default function KlinikTanyaTutorPage() {
                           )}
 
                           <div className="grid grid-cols-2 gap-2">
+                            {info.isJoined && (
+                              <Button
+                                variant="ghost"
+                                onClick={() => {
+                                  setSelectedClinic(clinic);
+                                  setDetailTab("chat");
+                                  setRatingHover(0);
+                                  setIsDetailModalOpen(true);
+                                }}
+                                className="border border-teal-200 bg-teal-50/70 hover:bg-teal-100 text-[#0D747E] rounded-xl h-9 text-xs font-black"
+                              >
+                                <MessageSquare className="w-3.5 h-3.5 mr-1.5" /> Chat Tutor
+                              </Button>
+                            )}
+
                             <Button
                               variant="ghost"
                               onClick={() => {
                                 setSelectedClinic(clinic);
+                                setDetailTab("detail");
                                 setRatingHover(0);
                                 setIsDetailModalOpen(true);
                               }}
                               className={cn(
                                 "border border-slate-200 hover:bg-slate-50 text-slate-700 rounded-xl h-9 text-xs font-bold",
-                                !(
-                                  (info.isOwner &&
-                                    (clinic.status === "pending" ||
-                                      clinic.status === "approved")) ||
-                                  (!info.isOwner &&
-                                    info.myParticipation &&
-                                    (clinic.status === "pending" ||
-                                      clinic.status === "approved")) ||
-                                  (clinic.status === "completed" && !myRating && info.isJoined)
-                                ) && "col-span-2"
+                                !info.isJoined && "col-span-2"
                               )}
                             >
                               Lihat Detail
@@ -987,7 +1011,7 @@ export default function KlinikTanyaTutorPage() {
                                     );
                                     setIsRescheduleModalOpen(true);
                                   }}
-                                  className="rounded-xl h-9 text-xs font-bold"
+                                  className="rounded-xl h-9 text-xs font-bold col-span-2"
                                 >
                                   Ubah Jadwal
                                 </Button>
@@ -1000,9 +1024,9 @@ export default function KlinikTanyaTutorPage() {
                                   variant="ghost"
                                   disabled={joiningId === clinic.id}
                                   onClick={() => handleLeavePublicClinic(clinic)}
-                                  className="border border-rose-200 text-rose-600 hover:bg-rose-50 rounded-xl h-9 text-xs font-bold"
+                                  className="border border-rose-200 text-rose-600 hover:bg-rose-50 rounded-xl h-9 text-xs font-bold col-span-2"
                                 >
-                                  <UserMinus className="w-3.5 h-3.5 mr-1" /> Keluar
+                                  <UserMinus className="w-3.5 h-3.5 mr-1" /> Keluar dari Sesi
                                 </Button>
                               )}
 
@@ -1010,12 +1034,13 @@ export default function KlinikTanyaTutorPage() {
                               <Button
                                 onClick={() => {
                                   setSelectedClinic(clinic);
+                                  setDetailTab("detail");
                                   setRatingHover(0);
                                   setIsDetailModalOpen(true);
                                 }}
-                                className="bg-amber-500 hover:bg-amber-600 text-slate-950 rounded-xl h-9 text-xs font-black"
+                                className="bg-amber-500 hover:bg-amber-600 text-slate-950 rounded-xl h-9 text-xs font-black col-span-2"
                               >
-                                <Star className="w-3.5 h-3.5 mr-1 fill-slate-950" /> Rating
+                                <Star className="w-3.5 h-3.5 mr-1 fill-slate-950" /> Beri Rating Sesi
                               </Button>
                             )}
                           </div>
@@ -1371,7 +1396,8 @@ export default function KlinikTanyaTutorPage() {
                     </div>
 
                     {selectedClinic.is_online &&
-                      selectedClinic.status === "approved" &&
+                      (selectedClinic.status === "approved" ||
+                        selectedClinic.status === "ongoing") &&
                       info.isJoined && (
                         <div className="mt-4">
                           <Button
@@ -1380,23 +1406,69 @@ export default function KlinikTanyaTutorPage() {
                             }
                             className="bg-white text-indigo-800 hover:bg-indigo-50 rounded-xl font-black text-xs"
                           >
-                            <Video className="w-4 h-4 mr-1.5" /> Masuk Ruang Klinik Online
+                            <Video className="w-4 h-4 mr-1.5" /> Masuk Teleconference (NTO)
                             <ArrowRight className="w-4 h-4 ml-1.5" />
                           </Button>
                         </div>
                       )}
+
+                    {selectedClinic.is_online &&
+                      selectedClinic.status === "pending" &&
+                      info.isJoined && (
+                        <div className="mt-4 inline-flex items-center gap-2 px-3 py-2 rounded-xl bg-amber-400/20 border border-amber-300/40 text-amber-100 text-xs font-bold">
+                          <Video className="w-4 h-4 shrink-0" />
+                          Ruang Teleconference (NTO) aktif setelah disetujui Tutor atau Operator Les.
+                        </div>
+                      )}
                   </div>
 
-                  {selectedClinic.help_needed && (
-                    <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4">
-                      <h4 className="text-xs font-black uppercase tracking-wider text-slate-500 mb-1">
-                        Topik / Bantuan yang Diajukan
-                      </h4>
-                      <p className="text-sm text-slate-700 whitespace-pre-wrap">
-                        {selectedClinic.help_needed}
-                      </p>
-                    </div>
-                  )}
+                  {/* Modal Tabs: Detail vs Persistent Chat */}
+                  <div className="flex bg-slate-100 p-1 rounded-2xl gap-1">
+                    <button
+                      type="button"
+                      onClick={() => setDetailTab("detail")}
+                      className={cn(
+                        "flex-1 py-2 px-3 rounded-xl text-xs font-black transition-all flex items-center justify-center gap-1.5",
+                        detailTab === "detail"
+                          ? "bg-white text-slate-900 shadow-xs"
+                          : "text-slate-500 hover:text-slate-800"
+                      )}
+                    >
+                      <FileText className="w-3.5 h-3.5" /> Detail &amp; Peserta
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDetailTab("chat")}
+                      className={cn(
+                        "flex-1 py-2 px-3 rounded-xl text-xs font-black transition-all flex items-center justify-center gap-1.5",
+                        detailTab === "chat"
+                          ? "bg-white text-[#108B96] shadow-xs"
+                          : "text-slate-500 hover:text-slate-800"
+                      )}
+                    >
+                      <MessageSquare className="w-3.5 h-3.5" /> Chat Tutor &amp; Peserta
+                    </button>
+                  </div>
+
+                  {detailTab === "chat" && profile?.id ? (
+                    <ClinicChatPanel
+                      clinicId={selectedClinic.id}
+                      currentUserId={profile.id}
+                      currentUserName={profile.full_name || "Siswa"}
+                      canSend={info.isJoined}
+                    />
+                  ) : (
+                    <>
+                      {selectedClinic.help_needed && (
+                        <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4">
+                          <h4 className="text-xs font-black uppercase tracking-wider text-slate-500 mb-1">
+                            Topik / Bantuan yang Diajukan
+                          </h4>
+                          <p className="text-sm text-slate-700 whitespace-pre-wrap">
+                            {selectedClinic.help_needed}
+                          </p>
+                        </div>
+                      )}
 
                   {/* Participants Section */}
                   <div className="bg-white border border-slate-200 rounded-2xl p-4 space-y-3">
@@ -1506,6 +1578,8 @@ export default function KlinikTanyaTutorPage() {
                         })}
                       </div>
                     </div>
+                  )}
+                    </>
                   )}
                 </div>
               );

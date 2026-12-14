@@ -2,9 +2,11 @@
 
 import { useEffect, useState, useMemo, useCallback } from "react";
 import { createClient } from "@/lib/supabase";
+import { useAuth } from "@/lib/auth-context";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Modal } from "@/components/ui/modal";
+import { ClinicChatPanel } from "@/components/klinik/ClinicChatPanel";
 import {
   CheckCircle2,
   XCircle,
@@ -22,6 +24,7 @@ import {
   Trash2,
   Radio,
   Sparkles,
+  MessageSquare,
 } from "lucide-react";
 import { CenterLoader } from "@/components/ui/center-loader";
 import toast from "react-hot-toast";
@@ -32,6 +35,7 @@ type StatusFilter = "all" | "pending" | "approved" | "completed" | "rejected";
 type ModeFilter = "all" | "online" | "offline";
 
 export default function OperatorKlinikPage() {
+  const { profile } = useAuth();
   const supabase = createClient();
 
   const [clinics, setClinics] = useState<any[]>([]);
@@ -65,6 +69,7 @@ export default function OperatorKlinikPage() {
 
   // Detail Modal
   const [detailClinic, setDetailClinic] = useState<any>(null);
+  const [detailTab, setDetailTab] = useState<"peserta" | "chat">("peserta");
 
   const getAuthHeaders = useCallback(async (): Promise<Record<string, string>> => {
     const { data } = await supabase.auth.getSession();
@@ -663,10 +668,24 @@ export default function OperatorKlinikPage() {
 
                     <Button
                       variant="ghost"
-                      onClick={() => setDetailClinic(clinic)}
+                      onClick={() => {
+                        setDetailTab("peserta");
+                        setDetailClinic(clinic);
+                      }}
                       className="border border-slate-200 hover:bg-slate-50 text-slate-700 rounded-xl text-xs font-bold h-9"
                     >
                       <Users className="w-4 h-4 mr-1.5" /> Peserta ({totalParticipants})
+                    </Button>
+
+                    <Button
+                      variant="ghost"
+                      onClick={() => {
+                        setDetailTab("chat");
+                        setDetailClinic(clinic);
+                      }}
+                      className="border border-teal-200 bg-teal-50/70 hover:bg-teal-100 text-[#0D747E] rounded-xl text-xs font-bold h-9"
+                    >
+                      <MessageSquare className="w-4 h-4 mr-1.5" /> Chat
                     </Button>
 
                     <Button
@@ -949,11 +968,11 @@ export default function OperatorKlinikPage() {
         </form>
       </Modal>
 
-      {/* PARTICIPANTS DETAIL MODAL */}
+      {/* PARTICIPANTS & CHAT MODAL */}
       <Modal
         isOpen={Boolean(detailClinic)}
         onClose={() => setDetailClinic(null)}
-        title="Daftar Peserta Klinik Tutor"
+        title="Detail, Peserta & Chat Klinik Tutor"
         size="lg"
       >
         {detailClinic && (
@@ -968,39 +987,75 @@ export default function OperatorKlinikPage() {
               </p>
             </div>
 
-            <div className="space-y-2">
-              {detailClinic.student && (
-                <div className="flex items-center justify-between p-3 rounded-xl bg-teal-50 border border-teal-200">
-                  <span className="font-bold text-sm text-teal-900">
-                    {detailClinic.student.full_name}
-                  </span>
-                  <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded bg-teal-600 text-white">
-                    Pengaju Utama
-                  </span>
-                </div>
-              )}
-
-              {(participantsByClinic[detailClinic.id] || []).map((p) => (
-                <div
-                  key={p.id}
-                  className="flex items-center justify-between p-3 rounded-xl bg-white border border-slate-200"
-                >
-                  <span className="font-bold text-sm text-slate-800">
-                    {p.student?.full_name || "Siswa"}
-                  </span>
-                  <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded bg-emerald-100 text-emerald-700">
-                    Terdaftar Publik
-                  </span>
-                </div>
-              ))}
-
-              {!detailClinic.student &&
-                (participantsByClinic[detailClinic.id] || []).length === 0 && (
-                  <p className="text-sm text-slate-400 text-center py-6">
-                    Belum ada siswa yang mendaftar ke sesi ini.
-                  </p>
+            <div className="flex bg-slate-100 p-1 rounded-2xl gap-1">
+              <button
+                type="button"
+                onClick={() => setDetailTab("peserta")}
+                className={cn(
+                  "flex-1 py-2 px-3 rounded-xl text-xs font-black transition-all flex items-center justify-center gap-1.5",
+                  detailTab === "peserta"
+                    ? "bg-white text-slate-900 shadow-xs"
+                    : "text-slate-500 hover:text-slate-800"
                 )}
+              >
+                <Users className="w-3.5 h-3.5" /> Peserta
+              </button>
+              <button
+                type="button"
+                onClick={() => setDetailTab("chat")}
+                className={cn(
+                  "flex-1 py-2 px-3 rounded-xl text-xs font-black transition-all flex items-center justify-center gap-1.5",
+                  detailTab === "chat"
+                    ? "bg-white text-[#108B96] shadow-xs"
+                    : "text-slate-500 hover:text-slate-800"
+                )}
+              >
+                <MessageSquare className="w-3.5 h-3.5" /> Chat Klinik
+              </button>
             </div>
+
+            {detailTab === "chat" && profile?.id ? (
+              <ClinicChatPanel
+                clinicId={detailClinic.id}
+                currentUserId={profile.id}
+                currentUserName={profile.full_name || "Operator"}
+                canSend={true}
+              />
+            ) : (
+              <div className="space-y-2">
+                {detailClinic.student && (
+                  <div className="flex items-center justify-between p-3 rounded-xl bg-teal-50 border border-teal-200">
+                    <span className="font-bold text-sm text-teal-900">
+                      {detailClinic.student.full_name}
+                    </span>
+                    <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded bg-teal-600 text-white">
+                      Pengaju Utama
+                    </span>
+                  </div>
+                )}
+
+                {(participantsByClinic[detailClinic.id] || []).map((p) => (
+                  <div
+                    key={p.id}
+                    className="flex items-center justify-between p-3 rounded-xl bg-white border border-slate-200"
+                  >
+                    <span className="font-bold text-sm text-slate-800">
+                      {p.student?.full_name || "Siswa"}
+                    </span>
+                    <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded bg-emerald-100 text-emerald-700">
+                      Terdaftar Publik
+                    </span>
+                  </div>
+                ))}
+
+                {!detailClinic.student &&
+                  (participantsByClinic[detailClinic.id] || []).length === 0 && (
+                    <p className="text-sm text-slate-400 text-center py-6">
+                      Belum ada siswa yang mendaftar ke sesi ini.
+                    </p>
+                  )}
+              </div>
+            )}
           </div>
         )}
       </Modal>
