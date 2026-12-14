@@ -19,7 +19,6 @@ export interface EducationLevel {
 }
 
 export const CURRICULUM_OPTIONS = [
-  "Semua Kurikulum",
   "Kurikulum Merdeka",
   "Kurikulum 2013 (K13)",
   "Cambridge International",
@@ -28,6 +27,11 @@ export const CURRICULUM_OPTIONS = [
   "UTBK-SNBT & Seleksi PTN",
   "Olimpiade & Kompetisi",
   "Bahasa & Keterampilan",
+  "Semua Kurikulum",
 ] as const;
 
 export type CurriculumOption = (typeof CURRICULUM_OPTIONS)[number];
+
+export function t(name: string, subtopics: Subtopic[], curriculum?: string): Topic {
+  return curriculum ? { name, subtopics, curriculum } : { name, subtopics };
+}

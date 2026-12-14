@@ -78,7 +78,7 @@ export default function LessonWorkspacePage() {
   }, [schedule]);
 
   // Lesson Plan States
-  const [selectedCurriculum, setSelectedCurriculum] = useState<string>("Semua Kurikulum");
+  const [selectedCurriculum, setSelectedCurriculum] = useState<string>("Kurikulum Merdeka");
   const [topicSearchQuery, setTopicSearchQuery] = useState<string>("");
   const [isCustomTopicMode, setIsCustomTopicMode] = useState<boolean>(false);
   const [selectedLevel, setSelectedLevel] = useState<string>("");
@@ -126,6 +126,9 @@ export default function LessonWorkspacePage() {
 
       if (catalogMatch) {
         setIsCustomTopicMode(false);
+        if (catalogMatch.curriculum) {
+          setSelectedCurriculum(catalogMatch.curriculum);
+        }
         setSelectedLevel(catalogMatch.level);
         setSelectedSubject(catalogMatch.subject);
         setSelectedTopic(catalogMatch.topic.name);
@@ -919,6 +922,7 @@ export default function LessonWorkspacePage() {
                                 key={idx}
                                 type="button"
                                 onClick={() => {
+                                  setSelectedCurriculum(res.curriculum || "Kurikulum Merdeka");
                                   setSelectedLevel(res.level);
                                   setSelectedSubject(res.subject);
                                   setSelectedTopic(res.topic.name);
@@ -969,7 +973,14 @@ export default function LessonWorkspacePage() {
                     </select>
                   </div>
                   <div className="md:col-span-2">
-                    <label className="text-xs font-bold text-slate-500 mb-1 block">Topik Pokok</label>
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="text-xs font-bold text-slate-500 block">Topik Pokok</label>
+                      {selectedSubjectData && (
+                        <span className="text-[11px] font-semibold text-indigo-600 bg-indigo-50 px-2 py-0.5 rounded-full">
+                          {selectedSubjectData.topics.length} topik tersedia
+                        </span>
+                      )}
+                    </div>
                     {!schedule.topic && schedule.is_voting_active ? (
                       <div className="p-4 bg-blue-50 border border-blue-200 rounded-xl space-y-4">
                         <div className="flex items-center justify-between">
